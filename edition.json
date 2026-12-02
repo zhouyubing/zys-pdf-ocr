@@ -1,0 +1,16 @@
+{
+  "schema": 1,
+  "_comment": "运行时数据声明。本技能把 API 密钥与调优参数放在技能根目录 .env 中，属使用者私有数据，禁止进入任何渠道包或 GitHub 工作副本。",
+  "runtime": [
+    ".env",
+    ".env.*",
+    "__pycache__",
+    "*.pyc",
+    "*.pyo",
+    "*.bak",
+    "*.orig*",
+    "*.log",
+    "pdf_images"
+  ],
+  "editions": {}
+}

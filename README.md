@@ -1,20 +1,26 @@
 # PDF OCR 助手（ZYS PDF OCR Tool）
 
 > **版本说明（开源版）**：本仓库为**开源版**，采用 MIT 许可，可自由使用、修改与再分发。WorkBuddy 技能市场可能提供能力范围与支持方式不同的**付费版**；两者不承诺同步发布，本仓库内容不构成对付费版功能的承诺。
+>
+> 当前同步至 **v1.2.0**：四引擎（硅基流动 / 讯飞星辰 MaaS / OXR / RapidOCR）＋ 长图自动切分。
 
-一个支持多种OCR引擎的PDF文字提取技能，可以从影印版PDF文件和图片文件中提取文字内容。
+一个支持多种 OCR 引擎的 PDF / 图片文字提取技能，可从影印版 PDF 与 JPG、PNG 等图片中提取中英文文字（云端优先，默认硅基流动）。
 
 ## 功能特性
 
-- ✅ 支持影印版PDF文件的文字提取
+- ✅ 支持影印版 PDF 文件的文字提取
 - ✅ 支持多种图片格式的文字识别（JPG、PNG、BMP、GIF、TIFF、WEBP）
-- ✅ **双引擎支持**：
-  - **硅基流动API**（云端引擎，默认）：使用大模型进行高精度OCR识别
-  - **RapidOCR**（本地引擎，可选）：无需API密钥，免费使用，需手动安装依赖
+- ✅ **四引擎支持**：
+  - **硅基流动 PaddleOCR-VL-1.5**（云端，默认）：AI 大模型高精度识别，需 API 密钥
+  - **讯飞星辰 MaaS PaddleOCR-VL-1.6**（云端，可选）：免费额度、默认并发 20，长图识别明显更快，需 MaaS 密钥
+  - **OXR**（云端，可选）：SoMark 开源文档解析模型（1.3B），Free API 免鉴权，输出 markdown 版面结构
+  - **RapidOCR**（本地，可选）：无需密钥、完全离线，需手动安装依赖
 - ✅ 支持中文和英文文字识别
 - ✅ 保持文字的顺序和结构
-- ✅ 自动将PDF页面转换为图片进行识别
-- ✅ 智能引擎回退：硅基流动为默认引擎；主动选择本地RapidOCR但依赖缺失时，自动回退到硅基流动云端引擎
+- ✅ 自动将 PDF 页面转换为图片进行识别
+- ✅ **长图自动切分**：超长截图按段识别、并发请求、拼接去重，避免整图退化
+- ✅ **OXR 整份文档解析**：PDF 一次请求返回整份 markdown（含标题层级与表格），超限自动降级逐页
+- ✅ 智能引擎回退：默认硅基流动；主动选择本地 RapidOCR 但依赖缺失时，自动回退云端
 
 ## 安装
 
@@ -26,7 +32,7 @@ pip install pymupdf pillow requests python-dotenv
 
 ### 可选依赖（RapidOCR 本地引擎）
 
-安装RapidOCR可获得本地离线识别能力（默认走云端，无需API密钥）：
+安装 RapidOCR 可获得本地离线识别能力（默认走云端，无需安装）：
 
 ```bash
 pip install rapidocr_onnxruntime
@@ -37,21 +43,41 @@ pip install rapidocr_onnxruntime
 ### 环境变量配置
 
 1. 复制 `assets/env.example` 为技能根目录下的 `.env`（未配置密钥时调用将直接失败，并返回包含注册链接的配置指引；也可在会话中直接把 API 密钥发给助手代配）
-2. 根据需要配置以下选项：
+2. `.env` 已列在 `.gitignore` 中，不会被提交；**请勿把含真实密钥的 `.env` 提交到任何仓库**
+3. 按需配置以下选项（未列出的项均有默认值，一般无需修改）：
 
 ```env
-# OCR引擎选择
-# - "siliconflow": 使用硅基流动API引擎（默认，需要API密钥）
-# - "rapid": 使用RapidOCR本地引擎（需手动安装依赖）
+# OCR 引擎选择："siliconflow" | "xfyun" | "oxr" | "rapid"
 OCR_ENGINE=siliconflow
 
-# 如果使用硅基流动API引擎，需要配置以下选项：
+# 硅基流动（默认云端引擎）
 SILICON_FLOW_API_KEY=your_api_key_here
 SILICON_FLOW_OCR_MODEL=PaddlePaddle/PaddleOCR-VL-1.5
-
-# 可选：云端请求调优（默认值如下，一般无需修改）
 SILICON_FLOW_TIMEOUT=300
 SILICON_FLOW_MAX_ATTEMPTS=3
+
+# 讯飞星辰 MaaS（云端，免费额度，OpenAI 兼容接口）
+XFYUN_MAAS_API_KEY=your_xfyun_maas_key_here
+XFYUN_OCR_MODEL=xoppaddleocrv16
+XFYUN_MAAS_BASE_URL=https://maas-api.cn-huabei-1.xf-yun.com/v2/chat/completions
+XFYUN_TIMEOUT=300
+XFYUN_MAX_ATTEMPTS=3
+
+# OXR 文档解析（Free API 免鉴权，api_key 填任意值）
+OXR_API_KEY=dummy
+OXR_BASE_URL=https://free-oxr.somark.cn/api/v1
+OXR_MAX_FILE_MB=10
+OXR_MAX_PAGES=20
+OXR_TIMEOUT=300
+OXR_MAX_ATTEMPTS=3
+
+# 长图切分（默认值如下）
+OCR_LONG_RATIO=3.0          # 宽高比 ≥ 此值即按长图处理
+OCR_MAX_PIXELS=4000000      # 像素总量 > 此值即按长图处理
+OCR_SEG_HEIGHT=2000         # 段高（px）
+OCR_SEG_OVERLAP=0.10        # 段间重叠比例
+# OCR_SEG_CONCURRENCY=4     # 并发段数；不设置则按引擎取默认（讯飞 4 / 硅基流动 2 / OXR 1）
+#                            # 注意：不要留成空值，空字符串会导致解析失败
 ```
 
 ## 快速开始
@@ -64,29 +90,37 @@ from scripts.pdf_ocr_processor import PDFOCRProcessor
 # 创建处理器实例（默认使用云端 siliconflow 引擎）
 processor = PDFOCRProcessor()
 
-# 执行PDF OCR识别
 result = processor.ocr_pdf('path/to/your/scanned.pdf')
 
-# 获取识别结果
 print(f"识别完成，共 {result['page_count']} 页")
 print(f"使用引擎: {result['engine']}")
 print(result['text'])
 ```
 
-### 使用硅基流动API引擎
+### 使用讯飞星辰 MaaS 引擎
 
 ```python
 from scripts.pdf_ocr_processor import PDFOCRProcessor
 
-# 创建处理器实例，指定使用硅基流动API
-processor = PDFOCRProcessor(engine="siliconflow")
-
-# 执行PDF OCR识别
+# 支持中文别名「讯飞星辰」
+processor = PDFOCRProcessor(engine="xfyun")
 result = processor.ocr_pdf('path/to/your/scanned.pdf')
-
-# 获取识别结果
-print(f"识别完成，共 {result['page_count']} 页")
 print(result['text'])
+```
+
+### 使用 OXR 引擎（输出 markdown）
+
+```python
+from scripts.pdf_ocr_processor import PDFOCRProcessor
+
+processor = PDFOCRProcessor(engine="oxr")
+
+# PDF 走整份解析；超出 20 页 / 10MB 自动降级逐页
+result = processor.ocr_pdf('path/to/your/scanned.pdf')
+print(result['text'])   # markdown：标题带 #、表格为 markdown 表格
+
+# 单图识别
+result = processor.ocr_image_file('path/to/your/image.jpg')
 ```
 
 ### 识别图片文件
@@ -94,13 +128,8 @@ print(result['text'])
 ```python
 from scripts.pdf_ocr_processor import PDFOCRProcessor
 
-# 创建处理器实例
-processor = PDFOCRProcessor()  # 或 PDFOCRProcessor(engine="siliconflow")
-
-# 执行图片OCR识别
+processor = PDFOCRProcessor()  # 或 engine="xfyun" / "oxr" / "rapid"
 result = processor.ocr_image_file('path/to/your/image.jpg')
-
-# 获取识别结果
 print(f"识别结果: {result['text']}")
 ```
 
@@ -110,22 +139,22 @@ print(f"识别结果: {result['text']}")
 # 使用默认引擎（云端 siliconflow）
 python pdf_ocr_processor.py your_document.pdf
 
-# 显式指定云端引擎
+# 显式指定引擎（也接受中文：硅基流动 / 讯飞星辰 / 文档解析 / 本地）
 python pdf_ocr_processor.py your_document.pdf siliconflow
+python pdf_ocr_processor.py your_document.pdf xfyun
+python pdf_ocr_processor.py your_document.pdf oxr
 ```
 
 ## 详细使用示例
 
-### 示例1：批量处理多个PDF文件
+### 示例 1：批量处理多个 PDF 文件
 
 ```python
 import os
 from scripts.pdf_ocr_processor import PDFOCRProcessor
 
-# 创建处理器实例
 processor = PDFOCRProcessor()
 
-# 批量处理目录中的所有PDF文件
 pdf_dir = "path/to/pdf/files"
 output_dir = "path/to/output"
 os.makedirs(output_dir, exist_ok=True)
@@ -134,131 +163,104 @@ for pdf_file in os.listdir(pdf_dir):
     if pdf_file.endswith('.pdf'):
         pdf_path = os.path.join(pdf_dir, pdf_file)
         output_path = os.path.join(output_dir, f"{os.path.splitext(pdf_file)[0]}.txt")
-        
+
         print(f"处理文件: {pdf_file}")
         try:
             result = processor.ocr_pdf(pdf_path)
-            
-            # 保存识别结果到文本文件
+
             with open(output_path, 'w', encoding='utf-8') as f:
-                f.write(f"=== PDF OCR 识别结果 ===\n")
+                f.write("=== PDF OCR 识别结果 ===\n")
                 f.write(f"文件名: {pdf_file}\n")
                 f.write(f"页数: {result['page_count']}\n")
                 f.write(f"使用引擎: {result['engine']}\n\n")
                 f.write(result['text'])
-            
+
             print(f"处理完成，结果已保存到: {output_path}")
         except Exception as e:
             print(f"处理失败: {e}")
 ```
 
-### 示例2：混合使用两种引擎
+### 示例 2：识别效果不佳时换引擎比读
 
 ```python
 from scripts.pdf_ocr_processor import PDFOCRProcessor
 
-def process_with_best_engine(pdf_path):
-    """优先使用硅基流动云端引擎，识别效果不佳时回退到本地RapidOCR"""
-    # 首先使用硅基流动云端引擎
-    silicon_processor = PDFOCRProcessor(engine="siliconflow")
-    silicon_result = silicon_processor.ocr_pdf(pdf_path)
-    
-    # 简单评估识别效果（例如：检查识别出的文本长度）
-    text_length = len(silicon_result['text'])
-    
-    if text_length < 100:  # 如果识别出的文本太短，可能效果不佳
-        print("硅基流动识别效果可能不佳，尝试使用RapidOCR本地引擎...")
-        rapid_processor = PDFOCRProcessor(engine="rapid")
-        rapid_result = rapid_processor.ocr_pdf(pdf_path)
-        return rapid_result
-    else:
-        return silicon_result
+def process_with_fallback(pdf_path):
+    """先云端硅基流动；结果过短（疑似漏读）时改用本地 RapidOCR"""
+    result = PDFOCRProcessor(engine="siliconflow").ocr_pdf(pdf_path)
 
-# 使用示例
-result = process_with_best_engine('path/to/your/document.pdf')
+    if len(result['text']) < 100:
+        print("硅基流动识别结果偏短，尝试本地 RapidOCR ...")
+        try:
+            return PDFOCRProcessor(engine="rapid").ocr_pdf(pdf_path)
+        except Exception as e:
+            print(f"本地引擎不可用，保留云端结果：{e}")
+    return result
+
+result = process_with_fallback('path/to/your/document.pdf')
 print(f"识别完成，使用引擎: {result['engine']}")
 print(result['text'])
 ```
 
-### 示例3：保存中间图片
+### 示例 3：保存 PDF 转换的中间图片
 
 ```python
 from scripts.pdf_ocr_processor import PDFOCRProcessor
 
-# 创建处理器实例
 processor = PDFOCRProcessor()
-
-# 执行PDF OCR识别并保存中间图片
 result = processor.ocr_pdf('path/to/your/scanned.pdf', save_images=True)
 
-print(f"识别完成，共 {result['page_count']} 页")
-print(f"使用引擎: {result['engine']}")
-if 'images_dir' in result and result['images_dir']:
+# 注意：当前实现中 save_images 仅对本地 RapidOCR 路径生效
+if result.get('images_dir'):
     print(f"中间图片已保存到: {result['images_dir']}")
 print(result['text'])
 ```
 
-### 示例4：处理图片文件夹
-
-```python
-import os
-from scripts.pdf_ocr_processor import PDFOCRProcessor
-
-# 创建处理器实例
-processor = PDFOCRProcessor()
-
-# 处理图片文件夹中的所有图片
-image_dir = "path/to/images"
-output_dir = "path/to/image_output"
-os.makedirs(output_dir, exist_ok=True)
-
-supported_formats = ['.jpg', '.jpeg', '.png', '.bmp', '.gif', '.tiff', '.webp']
-
-for image_file in os.listdir(image_dir):
-    ext = os.path.splitext(image_file)[1].lower()
-    if ext in supported_formats:
-        image_path = os.path.join(image_dir, image_file)
-        output_path = os.path.join(output_dir, f"{os.path.splitext(image_file)[0]}.txt")
-        
-        print(f"处理图片: {image_file}")
-        try:
-            result = processor.ocr_image_file(image_path)
-            
-            # 保存识别结果到文本文件
-            with open(output_path, 'w', encoding='utf-8') as f:
-                f.write(f"=== 图片OCR 识别结果 ===\n")
-                f.write(f"文件名: {image_file}\n")
-                f.write(f"使用引擎: {result['engine']}\n\n")
-                f.write(result['text'])
-            
-            print(f"处理完成，结果已保存到: {output_path}")
-        except Exception as e:
-            print(f"处理失败: {e}")
-```
-
 ## 引擎对比
 
-| 特性 | 硅基流动API（云端，默认） | RapidOCR（本地，可选） |
-|------|---------------------|------------------|
-| **需要API密钥** | ✅ 需要 | ❌ 不需要 |
-| **费用** | 按调用计费 | 免费 |
-| **识别速度** | 较慢（网络请求） | 快（本地运行） |
-| **准确性** | 高 | 高 |
-| **网络依赖** | 需要 | 不需要 |
-| **输出格式** | 可能包含HTML标签 | 纯文本 |
+| 特性 | 硅基流动（云端，默认） | 讯飞星辰（云端） | OXR（云端） | RapidOCR（本地） |
+| --- | --- | --- | --- | --- |
+| **需要密钥** | ✅ | ✅ | ❌（免鉴权） | ❌ |
+| **费用** | 按 token 计费 | 免费额度（以平台为准） | 免费（团队自费维护） | 免费 |
+| **速度** | 较慢，长图分段串行/低并发 | 快，默认并发 20 | 中等，排队处理 | 取决于 CPU |
+| **输出** | 纯文本 | 纯文本 | **markdown（含版面结构）** | 纯文本 |
+| **网络依赖** | 需要 | 需要 | 需要 | 不需要 |
+| **限制** | RPM 1000 / TPM 8 万 | 并发 20 / TPM 100 万 | 单文件 ≤10MB、≤20 页 | 需手动装依赖 |
+
+**同图实测基线**（1220×8107 长截图，切 5 段）：
+
+| 引擎 | 耗时 | 内容覆盖 | 符号垃圾 |
+| --- | --- | --- | --- |
+| 硅基流动（并发 2） | 约 4.5 分钟 | 9/9 模块 | 0 |
+| 讯飞星辰（并发 4） | **约 15 秒** | 9/9 模块 | 0 |
+| OXR（串行） | 约 36 秒 | 9/9 模块 | 0 |
+| 整图不切分（对照） | 111 秒 | **0**（重复幻觉） | ☎ ×998 |
+
+## 长图识别
+
+超长截图整图直送模型会因长宽比极端而整体退化（实测输出 190 行重复幻觉、真实内容 0 命中）。脚本内置自动切分：
+
+- **触发**：宽高比 ≥ `OCR_LONG_RATIO`（默认 3.0）**或** 像素总量 > `OCR_MAX_PIXELS`（默认 400 万）
+- **切分**：首段取 60% 段高（顶部常是状态栏/横幅，首段过高会漏读正文），其余按 `OCR_SEG_HEIGHT` 切分；段间重叠 `OCR_SEG_OVERLAP` 防跨段断行
+- **拼接**：按行级精确匹配去重叠（归一化后比较，去掉行首编号），不做模糊匹配（模板句跨小节相似，会误删正文）
+- **清理**：折叠状态栏区域的符号长串（如 ☎ ☐）
+- **降级**：某段失败仅标注该段，其余段照常返回
 
 ## 支持的文件格式
 
-- **PDF文件**: .pdf
-- **图片文件**: .jpg, .jpeg, .png, .bmp, .gif, .tiff, .webp
+- **PDF 文件**：.pdf
+- **图片文件**：.jpg, .jpeg, .png, .bmp, .gif, .tiff, .webp
 
 ## 输出格式
 
 ```python
 {
     "text": "识别的完整文本内容",
-    "page_count": 页数,  # 图片文件始终为1
-    "engine": "rapid" | "siliconflow"  # 使用的OCR引擎
+    "page_count": 页数,          # 图片文件始终为 1
+    "engine": "siliconflow" | "xfyun" | "oxr" | "rapid",
+    # 长图另含：
+    "segment_count": 段数,
+    "failed_segments": [失败的段号]  # 仅在有失败段时出现
 }
 ```
 
@@ -266,111 +268,72 @@ for image_file in os.listdir(image_dir):
 
 - 处理扫描版合同、协议等文档
 - 提取影印版书籍、报告中的文字
-- 处理无法直接复制文字的PDF文件
-- 批量处理扫描版PDF文档
+- 处理无法直接复制文字的 PDF 文件
+- 批量处理扫描版 PDF 文档
 - 识别截图、扫描件等图片中的文字
-- 处理手写体或印刷体图片文字识别
+- 识别手机长截图（自动切分）
 
 ## 注意事项
 
-1. **硅基流动API引擎（默认）**：
-   - 需要有效的API密钥
-   - 可能会产生费用
-   - 识别速度取决于文件页数、图片大小和网络状况
-   - 未检测到密钥时不会发起请求，直接返回配置指引
-
-2. **RapidOCR引擎（可选，需手动安装）**：
-   - 完全免费，无需网络连接
-   - 首次使用会自动下载模型文件
-   - 识别速度取决于CPU性能
-   - 对电脑配置要求较高
-
-3. 对于复杂的扫描版PDF或图片，识别准确率可能会有所不同
-4. 建议使用高清晰度的扫描版PDF或图片以获得更好的识别效果
+1. **硅基流动（默认）**：需 API 密钥；按 token 计费（单页约数百 token）；平台限额 RPM 1,000 / TPM 80,000；单页默认 300 秒超时、失败重试最多 3 次；未检测到密钥时不会发起请求，直接返回配置指引。
+2. **讯飞星辰 MaaS**：需 `XFYUN_MAAS_API_KEY`；模型 `xoppaddleocrv16`，OpenAI 兼容接口；默认并发 20、TPM 100 万，长图分段明显更快；免费额度以平台为准。
+3. **OXR**：免鉴权（`OXR_API_KEY` 填任意值）；Free API 为团队自费维护，稳定性不作保证；单文件 ≤10MB、单次 ≤20 页，超出自动降级逐页；服务端排队，突发并发易 429（长图默认串行）；自部署可改 `OXR_BASE_URL`。
+4. **RapidOCR**：完全离线、免费；需 `pip install rapidocr_onnxruntime`；首次使用自动下载模型；速度取决于 CPU。
+5. 复杂扫描件与图片的识别准确率会有差异；建议使用高清晰度原件。
+6. 多页 PDF 逐页串行请求，页数越多耗时越长；长图耗时与费用随段数增长。
+7. **已知限制**：逐页识别路径返回的 `engine` 字段可能回填为 `siliconflow`（不影响识别结果本身），将在后续版本修正。
 
 ## 触发使用不同引擎的提示词
 
-在与 AI IDE 中的助手交互时，您可以使用以下提示词来指定使用不同的 OCR 引擎：
+在与 AI IDE 中的助手交互时，可用自然语言指定引擎：
 
-### 📍 触发硅基流动 API（云端引擎，默认）的提示词
-- "使用硅基流动 API 处理这个 PDF"
-- "用大模型 OCR 识别这个文件"
-- "高精度识别这个文档"
-- "处理复杂的扫描件"
-- "用云端 OCR 引擎"
-- "使用 AI 大模型识别"
+| 口令 | 引擎标识 | 说明 |
+| --- | --- | --- |
+| 「用硅基流动模型 OCR 处理」 | `siliconflow` | 默认引擎，PaddleOCR-VL-1.5，按 token 计费 |
+| 「用讯飞星辰模型 OCR 处理」 | `xfyun` | PaddleOCR-VL-1.6，免费额度、速度快 |
+| 「用 OXR 解析」 | `oxr` | SoMark 开源文档解析，免鉴权，输出 markdown |
+| 「用本地引擎处理」 | `rapid` | RapidOCR 离线，需手动装依赖 |
 
-### 📍 触发 RapidOCR（本地引擎）的提示词
-- "使用本地 OCR 引擎处理这个 PDF"
-- "用 RapidOCR 识别这个文件"
-- "本地处理，不需要 API"
-- "快速识别这个文档"
-- "离线处理这个 PDF"
-- "不使用硅基流动 API，用本地引擎"
+也支持简称与中英文混写：`siliconflow` / `sf` / `硅基流动`｜`xfyun` / `xf` / `讯飞星辰` / `讯飞`｜`oxr` / `somark` / `文档解析`｜`rapid` / `local` / `本地`。
 
-### 📍 示例对话
+### 示例对话
 
-**示例 1：使用云端引擎（默认）**
+**示例 1：默认云端引擎**
 ```
 用户：这个 PDF 包含手写体，需要高精度识别，用硅基流动 API
-助手：理解，我将使用硅基流动 API 大模型为您处理。请提供 PDF 文件路径；如尚未配置 API 密钥，我会先引导你完成配置。
+助手：理解，将使用硅基流动 PaddleOCR-VL 处理。请提供文件路径；如未配置密钥，我会先引导你完成配置。
 ```
 
-**示例 2：使用本地引擎（依赖缺失时将自动回退云端）**
+**示例 2：长图优先讯飞星辰**
 ```
-用户：帮我处理这个扫描版 PDF，用本地 OCR 引擎快速识别
-助手：好的，我将使用 RapidOCR 本地引擎为您处理。请提供 PDF 文件路径。
-```
-
-**示例 3：自动选择**
-```
-用户：帮我识别这个 PDF，选择最合适的引擎
-助手：我将默认使用云端 siliconflow 引擎（PaddleOCR-VL）为您处理。如涉及大文件或需要离线处理，请告知，我可改用本地引擎（需另行安装）。
+用户：用讯飞星辰模型 OCR 处理这张长图
+助手：好的，改用讯飞星辰 MaaS（PaddleOCR-VL-1.6）。长图会自动切分为多段并发识别，通常几十秒内完成。
 ```
 
-### 🔧 技术实现
-
-当 AI 助手接收到这些提示词时，会：
-
-1. 解析用户意图，确定要使用的引擎
-2. 调用 PDFOCRProcessor(engine="rapid") 或 PDFOCRProcessor(engine="siliconflow")
-3. 执行 OCR 识别并返回结果
-
-### 🎯 最佳实践
-
-- **明确指定引擎**：如果您对引擎有特定要求，最好在提示词中明确说明
-- **提供上下文**：说明文档类型（如手写体、复杂格式等）有助于助手选择合适的引擎
-- **测试不同引擎**：对于重要文档，可以尝试两种引擎并比较结果
-
-通过使用这些提示词，您可以在与 AI IDE 交互时灵活控制 OCR 引擎的选择，获得最佳的识别效果
+**示例 3：本地引擎（依赖缺失时回退云端）**
+```
+用户：用本地 OCR 引擎快速识别这个扫描版 PDF
+助手：本地依赖未安装时会自动回退云端。要我现在改用云端识别，还是先安装本地依赖（pip install rapidocr_onnxruntime）？
+```
 
 ## 故障排除
 
-### 常见问题及解决方案
-
 1. **未检测到 SILICON_FLOW_API_KEY**
-   - 问题：调用即失败，错误信息包含「未检测到 SILICON_FLOW_API_KEY」及完整配置指引
-   - 解决方案：按错误信息指引操作——前往官网注册并创建密钥（https://cloud.siliconflow.cn/i/xheBSplQ），填入 `.env.example` 保存后重命名为 `.env`；或在会话中直接把密钥发给助手代配
+   - 调用即失败，错误信息含完整配置指引
+   - 解决：前往硅基流动注册并创建密钥（https://cloud.siliconflow.cn/i/xheBSplQ），复制 `assets/env.example` 为 `.env` 填入密钥；或在会话中把密钥发给助手代配
+2. **硅基流动 401**：密钥无效/过期/被删——重新生成并更新 `.env`
+3. **未检测到 XFYUN_MAAS_API_KEY / 讯飞接口 4xx**：检查密钥与模型开通状态；429 为限流，降低 `OCR_SEG_CONCURRENCY`（如 2）后重试
+4. **OXR 429 / 1133 / 1137 / 文件超限**：429 为排队限流，已内置 8s/16s 退避，建议将 `OCR_SEG_CONCURRENCY` 设为 1；1133 为参数错误；1137 为文档解析失败，换引擎重试；超限请降级或自部署
+5. **云端请求超时**：增大对应 `*_TIMEOUT` 或稍后重试；先确认可访问对应域名，超大 PDF 可拆分处理
+6. **RapidOCR 初始化失败**：`ModuleNotFoundError`——`pip install rapidocr_onnxruntime`（默认会自动回退云端）
+7. **PDF 转图片失败**：`No module named 'fitz'`——`pip install pymupdf`
+8. **识别结果为空**：确认是扫描版；换另一个引擎比读；确认原件清晰度
 
-2. **硅基流动API 401错误**
-   - 问题：`Unauthorized: 401 Client Error`
-   - 说明：已配置密钥仍返回 401，通常是密钥无效、已过期或被删除
-   - 解决方案：登录硅基流动后台重新生成 API 密钥，并更新 `.env` 中的 `SILICON_FLOW_API_KEY`
+## 版本记录
 
-3. **RapidOCR初始化失败**
-   - 问题：`ModuleNotFoundError: No module named 'rapidocr_onnxruntime'`
-   - 解决方案：安装RapidOCR依赖：`pip install rapidocr_onnxruntime`
-
-4. **PDF转图片失败**
-   - 问题：`ImportError: No module named 'fitz'`
-   - 解决方案：安装PyMuPDF依赖：`pip install pymupdf`
-
-5. **识别结果为空**
-   - 问题：识别结果文本长度为0
-   - 解决方案：
-     - 检查PDF是否为扫描版（非文本PDF）
-     - 尝试使用硅基流动API引擎
-     - 确保PDF或图片清晰可读
+- **v1.2.0**：新增讯飞星辰 MaaS 与 OXR 引擎、长图自动切分与拼接去重、OXR 整份文档解析与超限降级
+- **v1.0.0 → v1.2.0 之间**：环境配置模板随包分发（`assets/env.example`）、依赖缺失自动安装（未单独变更版本号）
+- **v1.0.0**：首个版本，硅基流动 + RapidOCR 双引擎
 
 ## 许可证
 
