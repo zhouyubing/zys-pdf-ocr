@@ -51,6 +51,11 @@ DEFAULTS = {
             "max_pages": 20,
             # Free API 排队服务，429/5xx 退避基数（改造前硬编码 8）
             "retry_backoff": 8,
+            # 自动分块：单块页数上限（默认等于 API 上限）；
+            # 实际块大小由「均衡」决定（块数 = ⌈N/split_pages⌉），不必人工选 18/19/20
+            "split_pages": 20,
+            # 跨页合并页按需补：某块首页 merge_content_from_pre_page=true 时回退 1 页重取
+            "merge_overlap": True,
         },
     },
 
@@ -79,9 +84,16 @@ DEFAULTS = {
         },
     },
 
+    # ---------- 输出 ----------
+    "output": {
+        # OXR 逐页锚点：true 时每页前加「## 第 N 页」；false 恢复整块 markdown（旧行为）
+        "page_anchor": True,
+        # 从表格单元格抽取「标签:值」为附加字段列表（不改动原表格）
+        "extract_pairs": False,
+    },
+
     # ---------- 提示词 ----------
-    "prompts": {
-        # 空 = 用 <技能目录>/templates/prompts；可指向 L1 自定义目录
+    "prompts": {        # 空 = 用 <技能目录>/templates/prompts；可指向 L1 自定义目录
         "dir": "",
         "single": "page.txt",
         "segment": "segment.txt",

@@ -8,7 +8,7 @@ display_name: PDF OCR助手
 displayName: PDF OCR助手
 display_name_en: PDF OCR Tool
 summary: 多引擎OCR技能：从影印版PDF与图片中提取文字，默认硅基流动 PaddleOCR-VL-1.5，可选讯飞星辰 PaddleOCR-VL-1.6（免费额度、长图更快）、OXR 文档解析（免鉴权、输出 markdown 结构）与 RapidOCR 本地引擎。
-version: 1.3.0
+version: 1.3.1
 author: 周永三
 category: productivity
 license: MIT
@@ -126,7 +126,8 @@ python scripts/profile.py path config      # 输出 L1 配置文件路径
 | 路由 | `engine.default` / `engine.fallback.<engine>` | `siliconflow` / 仅 `rapid → siliconflow` |
 | 硅基流动 | `providers.siliconflow.{api_key,model,base_url,timeout,max_attempts}` | VL-1.5 / 300s / 3 |
 | 讯飞星辰 | `providers.xfyun.{api_key,model,base_url,timeout,max_attempts}` | v16 / 300s / 3 |
-| OXR | `providers.oxr.{api_key,base_url,timeout,max_attempts,max_file_mb,max_pages,retry_backoff}` | dummy / 10MB / 20 页 / 8s |
+| OXR | `providers.oxr.{api_key,base_url,timeout,max_attempts,max_file_mb,max_pages,retry_backoff,split_pages,merge_overlap}` | dummy / 10MB / 20 页 / 8s / 20 / true |
+| 输出 | `output.{page_anchor,extract_pairs}` | `true` / `false` |
 | 请求 | `request.{temperature,max_tokens,backoff_seconds}` | 0.1 / 4000 / 5 |
 | 长图 | `long_image.{ratio,max_pixels,seg_height,overlap,first_seg_ratio,concurrency.<engine>}` | 3.0 / 4e6 / 2000 / 0.10 / 0.6 |
 | 提示词 | `prompts.{dir,single,segment,first_hint}` | 技能内 `templates/prompts/` |
@@ -151,6 +152,15 @@ python scripts/profile.py init --from-env --write   # 确认后写入 L1（先�
 ```bash
 python scripts/profile.py set engine.fallback.xfyun siliconflow   # 允许讯飞失败时改用硅基
 ```
+
+**自动分块与逐页锚点（OXR）**：超过 `providers.oxr.split_pages`（默认 20）页或单块超 `max_file_mb`
+时自动分块——**块数 = ⌈总页数 / 上限⌉，每块页数均衡**（63 页 → 16/16/15/16 四块），单块仍超字节上限则按页二分。
+每块请求 `markdown + json`，用各页首块在 markdown 中顺序定位切分，输出默认带 `## 第 N 页` 锚点
+（`output.page_anchor: false` 可恢复整块 markdown）。若某块首页标记 `merge_content_from_pre_page`，
+自动回退一页重取并丢弃重叠页（`providers.oxr.merge_overlap`）。
+
+> **注意（1.3.1 起行为变化）**：OXR 通道的输出由「整块 markdown」改为「按页分节」。依赖旧格式的调用方
+> 可设 `output.page_anchor: false` 恢复；`page_count`、`engine` 字段不变。
 
 高级：设置 `ZYS_PDF_OCR_L1_DIR` 可把 L1 目录指到别处（便携部署 / 换机迁移 / 自动化测试）。
 

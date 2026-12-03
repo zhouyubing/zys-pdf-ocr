@@ -157,6 +157,17 @@ def _validate_value(key, value):
     if key == "providers.oxr.max_pages":
         if not is_int(value) or value < 1:
             return "必须是 ≥1 的整数"
+    if key == "providers.oxr.split_pages":
+        if not is_int(value) or value < 1:
+            return "必须是 ≥1 的整数（单块页数上限）"
+        if value > 20:
+            return "不得超过 OXR Free API 的 20 页上限"
+    if key == "providers.oxr.merge_overlap":
+        if not isinstance(value, bool):
+            return "必须是 true / false"
+    if key in ("output.page_anchor", "output.extract_pairs"):
+        if not isinstance(value, bool):
+            return "必须是 true / false"
     if key == "providers.oxr.retry_backoff":
         if not isinstance(value, (int, float)) or value < 0:
             return "必须 ≥0"
@@ -439,6 +450,11 @@ def _cmd_path(args):
 def _cmd_check(args):
     code = 0
     cfg = Config()
+    print("== 解释器 ==")
+    sp = next((p for p in sys.path if p.endswith("site-packages")), "（未发现）")
+    print(f"  {sys.executable}")
+    print(f"  Python {sys.version.split()[0]}｜site-packages: {sp}")
+
     print("== 依赖 ==")
     miss = []
     if yaml is None:
@@ -457,6 +473,8 @@ def _cmd_check(args):
         miss.append("pillow")
     if miss:
         print(f"  ❌ 缺失：{', '.join(miss)}")
+        print(f"  修复（装到当前解释器）：\"{sys.executable}\" -m pip install "
+              f"-r \"{SKILL_DIR / 'requirements.txt'}\"")
         code = 3
     else:
         print("  ✅ 必需依赖齐备")

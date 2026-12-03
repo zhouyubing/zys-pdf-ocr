@@ -180,6 +180,110 @@ def _fmt_wait(value):
     return int(f) if f.is_integer() else f
 
 
+# ---------------- OXR 分块与页锚点 ----------------
+def _plan_balanced(total: int, max_pages: int) -> List[tuple]:
+    """把 1..total 均分为最少的块，使每块页数 ≤ max_pages
+
+    例：63 页 / 上限 20 → 4 块，每块 16 页（而非 20/20/20/3，避免末块过小浪费固定开销）。
+    结果确定：同一输入必得同一分块，便于页锚点复现。
+    """
+    if total <= 0:
+        return []
+    n_blocks = max(1, (total + max_pages - 1) // max_pages)
+    size = (total + n_blocks - 1) // n_blocks
+    out, start = [], 1
+    while start <= total:
+        end = min(start + size - 1, total)
+        out.append((start, end))
+        start = end + 1
+    return out
+
+
+def _norm_index_map(s: str):
+    """去掉所有空白字符，并返回「归一化位置 → 原串索引」映射"""
+    chars, idx = [], []
+    for i, ch in enumerate(s):
+        if not ch.isspace():
+            chars.append(ch)
+            idx.append(i)
+    return "".join(chars), idx
+
+
+def _page_texts(markdown: str, pages: List[dict]) -> List[tuple]:
+    """把整份 markdown 切成逐页文本
+
+    锚点选择：从该页非图片 block 中，优先取「在全篇只出现一次」的最长文本（前 30 字），
+    其次取最长者；顺序定位避免页眉重复误切。
+    切片校验：若该页切片显著短于其 blocks 总字数（<50%），改用 blocks 拼接兜底，
+    宁可丢标题层级，也不丢正文。返回 [(0 基 page_num, 该页文本), ...]
+    """
+    if not pages:
+        return []
+    norm, idxmap = _norm_index_map(markdown or "")
+    cands = []
+    for pg in pages:
+        cs = []
+        for bi, b in enumerate(pg.get("blocks") or []):
+            if b.get("type") == "Picture":
+                continue
+            t = re.sub(r"\s+", "", b.get("content") or "")
+            if len(t) >= 10:
+                cs.append((bi, t[:30]))
+        cands.append(cs)
+
+    hits, hit_block, pos, cnt_cache = [], [], 0, {}
+
+    def _cnt(c):
+        if c not in cnt_cache:
+            cnt_cache[c] = norm.count(c)
+        return cnt_cache[c]
+
+    for cs in cands:
+        best = None  # (norm_pos, unique, block_idx)
+        for bi, c in sorted(cs, key=lambda x: len(x[1]), reverse=True):
+            p = norm.find(c, pos)
+            if p < 0:
+                continue
+            uniq = _cnt(c) == 1
+            if best is None or (uniq and not best[1]):
+                best = (p, uniq, bi)
+            if uniq:
+                break
+        hits.append(best[0] if best else None)
+        hit_block.append(best[2] if best else None)
+        if best:
+            pos = best[0] + 1
+
+    # 归一化位置 → 原串索引
+    raw_hits = [idxmap[h] if h is not None and h < len(idxmap) else None
+                for h in hits]
+
+    out = []
+    for i, pg in enumerate(pages):
+        blocks_all = pg.get("blocks") or []
+        blocks = [b for b in blocks_all if b.get("type") != "Picture"]
+        blocksum = sum(len(re.sub(r"\s+", "", b.get("content") or "")) for b in blocks)
+        text = None
+        start = raw_hits[i]
+        if start is not None:
+            nxt = next((h for h in raw_hits[i + 1:] if h is not None), len(markdown))
+            if nxt > start:
+                text = markdown[start:nxt]
+        if not text or (blocksum >= 200
+                        and len(re.sub(r"\s+", "", text)) < blocksum * 0.5):
+            text = "\n\n".join((b.get("content") or "") for b in blocks)
+        else:
+            bi = hit_block[i]
+            if bi:  # 锚点不是本页首块：把前导块补回来，避免丢标题/页眉
+                prefix = "\n\n".join((b.get("content") or "")
+                                     for b in blocks_all[:bi]
+                                     if b.get("type") != "Picture")
+                if prefix.strip():
+                    text = prefix + "\n\n" + text
+        out.append((int(pg.get("page_num", i)), text))
+    return out
+
+
 class RapidOCREngine:
     """RapidOCR本地OCR引擎"""
     
@@ -389,12 +493,16 @@ class OxrOCREngine:
         self.max_pages = int(conf.get("max_pages"))
         self.retry_backoff = float(conf.get("retry_backoff"))
 
-    def _post_parse(self, file_bytes: bytes, filename: str) -> str:
-        """调用 /parse/sync，返回 markdown 文本；失败返回【OCR识别失败: ...】"""
+    def _request(self, file_bytes: bytes, filename: str, want_json: bool = False) -> dict:
+        """调用 /parse/sync；返回 {"markdown", "pages", "error"}
+
+        want_json=True 时同时请求 json（含 pages[].page_num / blocks / merge_content_from_pre_page），
+        用于逐页锚点与页级指标；响应体积约翻倍。
+        """
         url = f"{self.base_url}/parse/sync"
         data = {
             "api_key": self.api_key,
-            "output_formats": ["markdown"],
+            "output_formats": ["markdown", "json"] if want_json else ["markdown"],
             # image=none 避免 base64 图片撑大响应；表格用 markdown、公式用 latex
             "element_formats": json.dumps(
                 {"image": "none", "formula": "latex", "table": "markdown"}),
@@ -410,11 +518,22 @@ class OxrOCREngine:
                 payload = response.json()
                 code = payload.get("code", -1)
                 if code != 0:
-                    return (f"【OCR识别失败: OXR code={code} "
-                            f"{payload.get('message', '')}】")
-                outputs = (((payload.get("data") or {}).get("result") or {})
-                           .get("outputs") or {})
-                return (outputs.get("markdown") or "").strip()
+                    return {"markdown": "", "pages": [],
+                            "error": f"OXR code={code} {payload.get('message', '')}"}
+                outs = (((payload.get("data") or {}).get("result") or {})
+                        .get("outputs") or {})
+                md = (outs.get("markdown") or "").strip()
+                pages = []
+                if want_json:
+                    raw = outs.get("json")
+                    if isinstance(raw, str):
+                        try:
+                            raw = json.loads(raw)
+                        except Exception:
+                            raw = None
+                    if isinstance(raw, dict):
+                        pages = raw.get("pages") or []
+                return {"markdown": md, "pages": pages, "error": None}
             except (requests.exceptions.Timeout, requests.exceptions.ConnectionError) as e:
                 last_err = e
                 if attempt < self.max_attempts:
@@ -436,7 +555,36 @@ class OxrOCREngine:
             except Exception as e:
                 last_err = e
                 break
-        return f"【OCR识别失败: {last_err}】"
+        return {"markdown": "", "pages": [], "error": str(last_err)}
+
+    def _post_parse(self, file_bytes: bytes, filename: str) -> str:
+        """兼容旧签名：只取 markdown；失败返回【OCR识别失败: ...】"""
+        res = self._request(file_bytes, filename, want_json=False)
+        if res["error"]:
+            return f"【OCR识别失败: {res['error']}】"
+        return res["markdown"]
+
+    def parse_document_pages(self, path: str) -> dict:
+        """整份解析并返回逐页文本
+
+        返回 {"markdown", "pages": [(0 基页号, 文本)], "page_count", "error"}
+        """
+        size_mb = os.path.getsize(path) / 1024 / 1024
+        if size_mb > self.max_file_mb:
+            return {"markdown": "", "pages": [], "page_count": 0,
+                    "error": f"文件 {size_mb:.1f}MB 超出 OXR 上限 {self.max_file_mb:.0f}MB"}
+        with open(path, "rb") as f:
+            content = f.read()
+        res = self._request(content, os.path.basename(path), want_json=True)
+        if res["error"]:
+            return {"markdown": "", "pages": [], "page_count": 0,
+                    "error": res["error"]}
+        pages = _page_texts(res["markdown"], res["pages"])
+        merge_first = bool(res["pages"] and res["pages"][0].get(
+            "merge_content_from_pre_page"))
+        return {"markdown": res["markdown"], "pages": pages,
+                "page_count": len(pages) or 1, "merge_first": merge_first,
+                "error": None}
 
     def recognize(self, image_base64: str, page_num: int = 1,
                   seg_index: int = 0, seg_total: int = 0, mime: str = "image/png") -> str:
@@ -663,35 +811,160 @@ class PDFOCRProcessor:
         return result
 
     def _ocr_with_oxr(self, pdf_path: str) -> Dict[str, Any]:
-        """使用 OXR 整份文档解析
+        """OXR：自动分块 + 逐页锚点
 
-        Free API 限制：单文件 ≤10MB、≤20 页。超出或解析失败时，自动降级为
-        逐页图片识别（复用 _ocr_with_cloud），保证可用性。
+        - 分块：均衡切分（块数 = ⌈N/split_pages⌉），单块超 max_file_mb 时按页二分；
+        - 锚点：每块请求 markdown+json，用各页首块在 markdown 中顺序定位切分；
+        - 重叠：默认 0；某块首页 merge_content_from_pre_page=true 时，回退一页重取并丢弃重叠页。
         """
-        page_count, size_mb = 0, os.path.getsize(pdf_path) / 1024 / 1024
+        import tempfile
+        import shutil
+        import fitz
+
+        doc = fitz.open(pdf_path)
+        total = doc.page_count
+        doc.close()
+        if total <= 0:
+            return {"text": "", "page_count": 0, "engine": "oxr"}
+
+        max_pages = int(CFG.get("providers.oxr.split_pages", 20)) or 20
+        max_mb = float(getattr(self.cloud_engine, "max_file_mb", 10))
+        overlap_on_merge = bool(CFG.get("providers.oxr.merge_overlap", True))
+        page_anchor = bool(CFG.get("output.page_anchor", True))
+        extract_pairs = bool(CFG.get("output.extract_pairs", False))
+
+        tmpdir = tempfile.mkdtemp(prefix="oxr_split_")
+        collected: List[tuple] = []
+        chunks_info: List[dict] = []
         try:
-            import fitz
-            doc = fitz.open(pdf_path)
-            page_count = doc.page_count
-            doc.close()
-        except Exception:
-            pass
+            ranges = []
+            for (a, b) in _plan_balanced(total, max_pages):
+                ranges.extend(self._oxr_bisect(pdf_path, a, b, max_mb, tmpdir))
+            print(f"  [OXR] {total} 页 → {len(ranges)} 块："
+                  + "、".join(f"{a}-{b}" for a, b, _ in ranges))
 
-        limit_mb = getattr(self.cloud_engine, "max_file_mb", 10)
-        limit_pages = getattr(self.cloud_engine, "max_pages", 20)
+            for start, end, cpath in ranges:
+                res = self.cloud_engine.parse_document_pages(cpath)
+                if res["error"]:
+                    print(f"  [OXR] 第 {start}-{end} 页解析失败：{res['error']}")
+                    for g in range(start, end + 1):
+                        collected.append({"page": g, "range": (start, end),
+                                          "text": f"【OCR识别失败: {res['error']}】",
+                                          "failed": True})
+                    chunks_info.append({"range": f"{start}-{end}", "failed": True})
+                    continue
 
-        if page_count and page_count <= limit_pages and size_mb <= limit_mb:
-            print(f"  [OXR] 整份文档解析：{page_count} 页 / {size_mb:.1f} MB")
-            text = self.cloud_engine.parse_document(pdf_path)
-            if "【OCR识别失败" not in text:
-                return {"text": self._postprocess(text),
-                        "page_count": page_count, "engine": "oxr"}
-            print(f"  [OXR] 整份解析失败，降级为逐页识别 ...")
-        else:
-            print(f"  [OXR] 超出 Free API 限制（{page_count} 页 / {size_mb:.1f} MB，"
-                  f"上限 {limit_pages} 页 / {limit_mb:.0f} MB），降级为逐页识别 ...")
+                start_eff, overlapped = start, False
+                if overlap_on_merge and start > 1 and res.get("merge_first"):
+                    retry = self.cloud_engine.parse_document_pages(
+                        self._make_chunk(pdf_path, start - 1, end, tmpdir))
+                    if not retry["error"] and len(retry["pages"]) > 1:
+                        print(f"  [OXR] 第 {start} 页跨页合并，回退 1 页重取（{start - 1}-{end}）")
+                        res, start_eff, overlapped = retry, start - 1, True
 
-        return self._ocr_with_cloud(pdf_path)
+                if not res["pages"]:
+                    # 接口只回 markdown（无 json）时不能丢内容：整块降级，标注页范围
+                    body = self._postprocess(res.get("markdown") or "")
+                    collected.append({"page": None, "range": (start, end),
+                                      "text": body, "failed": "【OCR识别失败" in body})
+                    chunks_info.append({"range": f"{start}-{end}",
+                                        "overlapped": overlapped, "anchored": False})
+                    continue
+
+                for num, text in res["pages"]:
+                    g = start_eff + num  # num 为块内 0 基页号
+                    if g < start:        # 丢弃为补跨页而重复的页
+                        continue
+                    body = self._postprocess(text)
+                    if extract_pairs:
+                        pairs = self._extract_pairs(body)
+                        if pairs:
+                            body += ("\n\n#### 字段抽取（自动）\n\n" + "\n".join(pairs))
+                    collected.append({"page": g, "range": (start, end),
+                                      "text": body,
+                                      "failed": "【OCR识别失败" in body})
+                chunks_info.append({"range": f"{start}-{end}",
+                                    "overlapped": overlapped, "anchored": True})
+
+            # 去重并按页号排序（整块降级的条目排在所属块起始页位置）
+            def _order(item):
+                return item["page"] if item["page"] is not None else item["range"][0]
+
+            seen, ordered = set(), []
+            for item in sorted(collected, key=_order):
+                if item["page"] is not None:
+                    if item["page"] in seen:
+                        continue
+                    seen.add(item["page"])
+                ordered.append(item)
+
+            def _head(item):
+                if item["page"] is not None:
+                    return f"## 第 {item['page']} 页"
+                a, b = item["range"]
+                return f"## 第 {a}–{b} 页（整块解析）"
+
+            if page_anchor:
+                text = "\n\n".join(f"{_head(it)}\n\n{it['text'].strip()}" for it in ordered)
+            else:
+                text = "\n\n".join(it["text"].strip() for it in ordered)
+
+            failed = [(_head(it).replace("## ", "")) for it in ordered if it["failed"]]
+            return {
+                "text": text,
+                "page_count": total,
+                "engine": "oxr",
+                "page_chars": [len(it["text"]) for it in ordered
+                               if it["page"] is not None],
+                "chunks": chunks_info,
+                "failed_pages": failed,
+            }
+        finally:
+            shutil.rmtree(tmpdir, ignore_errors=True)
+
+    def _extract_pairs(self, text: str) -> List[str]:
+        """从 markdown 表格单元格里抽取「标签:值」对（只读，不改原表格）"""
+        pairs = []
+        for line in text.splitlines():
+            s = line.strip()
+            if not s.startswith("|"):
+                continue
+            for cell in s.strip("|").split("|"):
+                m = re.match(
+                    r"^([\u4e00-\u9fffA-Za-z（）()·]{2,10})\s*[:：]\s*(\S.{0,40})$",
+                    cell.strip())
+                if m:
+                    pairs.append(f"- {m.group(1).strip()}：{m.group(2).strip()}")
+        seen, out = set(), []
+        for p in pairs:
+            if p not in seen:
+                seen.add(p)
+                out.append(p)
+        return out
+
+    def _make_chunk(self, pdf_path: str, start: int, end: int, tmpdir: str) -> str:
+        """切出 [start, end]（1 基，含端点）的临时 PDF"""
+        import fitz
+        doc = fitz.open(pdf_path)
+        nd = fitz.open()
+        nd.insert_pdf(doc, from_page=start - 1, to_page=end - 1)
+        path = os.path.join(tmpdir, f"chunk_{start}_{end}.pdf")
+        nd.save(path)
+        nd.close()
+        doc.close()
+        return path
+
+    def _oxr_bisect(self, pdf_path: str, start: int, end: int,
+                    max_mb: float, tmpdir: str) -> List[tuple]:
+        """单块超过字节上限时按页二分，直到每块 ≤ max_mb"""
+        path = self._make_chunk(pdf_path, start, end, tmpdir)
+        size_mb = os.path.getsize(path) / 1024 / 1024
+        if size_mb <= max_mb or start == end:
+            return [(start, end, path)]
+        mid = (start + end) // 2
+        return (self._oxr_bisect(pdf_path, start, mid, max_mb, tmpdir)
+                + self._oxr_bisect(pdf_path, mid + 1, end, max_mb, tmpdir))
+
     
     def _ocr_with_rapid(self, pdf_path: str, save_images: bool = False) -> Dict[str, Any]:
         """使用RapidOCR识别PDF"""

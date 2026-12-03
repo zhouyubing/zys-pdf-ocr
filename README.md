@@ -2,7 +2,7 @@
 
 > **版本说明（开源版）**：本仓库为**开源版**，采用 MIT 许可，可自由使用、修改与再分发。WorkBuddy 技能市场可能提供能力范围与支持方式不同的**付费版**；两者不承诺同步发布，本仓库内容不构成对付费版功能的承诺。
 >
-> 当前同步至 **v1.3.0**：四引擎（硅基流动 / 讯飞星辰 MaaS / OXR / RapidOCR）＋ 长图自动切分 ＋ 可选的用户级配置（`config.yaml`）。
+> 当前同步至 **v1.3.1**：四引擎（硅基流动 / 讯飞星辰 MaaS / OXR / RapidOCR）＋ 长图自动切分 ＋ 用户级配置（`config.yaml`）＋ OXR 自动分块与逐页锚点。
 
 一个支持多种 OCR 引擎的 PDF / 图片文字提取技能，可从影印版 PDF 与 JPG、PNG 等图片中提取中英文文字（云端优先，默认硅基流动）。
 
@@ -65,7 +65,8 @@ python scripts/profile.py init --from-env  # 由现有 .env 生成（默认 dry-
 | 路由 | `engine.default` / `engine.fallback.<engine>` | `siliconflow` / 仅 `rapid → siliconflow` |
 | 硅基流动 | `providers.siliconflow.{api_key,model,base_url,timeout,max_attempts}` | VL-1.5 / 300s / 3 |
 | 讯飞星辰 | `providers.xfyun.{api_key,model,base_url,timeout,max_attempts}` | v16 / 300s / 3 |
-| OXR | `providers.oxr.{api_key,base_url,timeout,max_attempts,max_file_mb,max_pages,retry_backoff}` | dummy / 10MB / 20 页 / 8s |
+| OXR | `providers.oxr.{api_key,base_url,timeout,max_attempts,max_file_mb,max_pages,retry_backoff,split_pages,merge_overlap}` | dummy / 10MB / 20 页 / 8s / 20 / true |
+| 输出 | `output.{page_anchor,extract_pairs}` | `true` / `false` |
 | 请求 | `request.{temperature,max_tokens,backoff_seconds}` | 0.1 / 4000 / 5 |
 | 长图 | `long_image.{ratio,max_pixels,seg_height,overlap,first_seg_ratio,concurrency.<engine>}` | 3.0 / 4e6 / 2000 / 0.10 / 0.6 |
 | 提示词 | `prompts.{dir,single,segment,first_hint}` | 包内 `templates/prompts/` |
@@ -283,6 +284,24 @@ print(result['text'])
 - **清理**：折叠状态栏区域的符号长串（如 ☎ ☐）
 - **降级**：某段失败仅标注该段，其余段照常返回
 
+## OXR 自动分块与逐页锚点
+
+OXR Free API 限制「单文件 ≤10MB、≤20 页」，超过时脚本自动分块，无需手工切：
+
+- **均衡分块**：块数 = ⌈总页数 / `split_pages`⌉，每块页数尽量相等。63 页 → 16/16/16/15 四块（而不是 20/20/20/3，避免末块过小白付固定开销）；同一文件每次分块结果一致。
+- **字节兜底**：某块仍超 `max_file_mb` 时按页二分，直到合规。
+- **逐页锚点**：每块同时请求 `markdown + json`，用各页首块在 markdown 中顺序定位切分，输出按 `## 第 N 页` 分节；JSON 缺失时整块降级并标注页范围，不丢内容。
+- **跨页合并**：某块首页带 `merge_content_from_pre_page` 标记时，自动回退一页重取并丢弃重叠页（`merge_overlap`）。
+
+```bash
+# 关掉页锚点，恢复整块 markdown（旧格式，供既有调用方兼容）
+python scripts/profile.py set output.page_anchor false
+# 从表格单元格附加抽取「标签:值」字段（默认关）
+python scripts/profile.py set output.extract_pairs true
+```
+
+> 实测（63 页保单）：4 块、约 2.6 分钟；逐页字符量与 PDF 自带文本层的相关系数 0.73，比值中位 1.03。
+
 ## 支持的文件格式
 
 - **PDF 文件**：.pdf
@@ -370,6 +389,9 @@ print(result['text'])
 
 ## 版本记录
 
+- **v1.3.1**：OXR 通道新增自动均衡分块（超限自动切、字节兜底）、逐页锚点（`## 第 N 页`）、
+  跨页合并按需补页、表格「标签:值」可选抽取；`profile.py check` 增加解释器自检（打印当前解释器、
+  site-packages 与精确修复命令）；修复 OXR 仅返回 markdown 时输出为空的问题
 - **v1.3.0**：新增用户级配置层（`~/.workbuddy/skill-data/zys-pdf-ocr/config.yaml`）与 `scripts/profile.py`
   统一入口；21 个配置项全部收口（新增硅基流动 `base_url`、`temperature`、`max_tokens`、退避基数可配）；
   引擎回退改为按引擎声明（云端引擎失败即报错，不再静默换引擎）；提示词外置到 `templates/prompts/`；
