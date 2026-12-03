@@ -2,9 +2,14 @@
 # -*- coding: utf-8 -*-
 """
 PDF OCR处理脚本
-支持两种OCR引擎：
-1. 硅基流动大模型API（云端，默认）
-2. RapidOCR（本地，可选；需手动安装依赖）
+支持四种OCR引擎：
+1. 硅基流动 PaddleOCR-VL（云端，默认）
+2. 讯飞星辰 MaaS PaddleOCR-VL（云端，可选）
+3. OXR 文档解析（云端，免鉴权）
+4. RapidOCR（本地，可选；需手动安装依赖）
+
+配置：一律经 scripts/profile.py 读取（优先级：入参 > 环境变量/.env > L1 config.yaml > L0 默认值）。
+本文件内不得出现 os.getenv —— 新增配置项请改 config_defaults.py。
 说明：requests / python-dotenv / PDF、图片基础依赖缺失时会自动安装；本地OCR引擎依赖需手动安装。
 """
 
@@ -17,6 +22,11 @@ import base64
 import subprocess
 from pathlib import Path
 from typing import Dict, Any, List, Optional
+
+# 配置单一入口（同目录）：禁止在本文件内直接读 .env 或 os.getenv
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import profile  # noqa: E402
+from config_defaults import ENGINE_ALIASES  # noqa: E402
 
 
 def install_dependency(package):
@@ -50,15 +60,11 @@ def _require(module_name, pip_name=None):
 
 
 requests = _require("requests")
-dotenv = _require("dotenv", "python-dotenv")
-load_dotenv = dotenv.load_dotenv
+# 仅用于保持「缺依赖自动安装」的既有行为；实际加载由 profile.load_dotenv_file() 负责
+_require("dotenv", "python-dotenv")
 
-# 加载环境变量：优先技能根目录的 .env（与调用方式、工作目录无关），否则退回默认查找
-_ENV_FILE = Path(__file__).resolve().parent.parent / ".env"
-if _ENV_FILE.is_file():
-    load_dotenv(_ENV_FILE)
-else:
-    load_dotenv()
+# 配置对象：一次加载，全局复用（优先级与来源见 profile.py 文件头）
+CFG = profile.get_config()
 
 
 # ---------------- 长图识别支持 ----------------
@@ -168,6 +174,12 @@ def _merge_segment_texts(texts: List[str], max_check: int = 40) -> str:
     return "\n".join(acc)
 
 
+def _fmt_wait(value):
+    """退避秒数的显示格式：整数值不带小数点，与历史输出保持一致"""
+    f = float(value)
+    return int(f) if f.is_integer() else f
+
+
 class RapidOCREngine:
     """RapidOCR本地OCR引擎"""
     
@@ -223,6 +235,10 @@ class OpenAICompatOCREngine:
         self.base_url = base_url
         self.timeout = timeout
         self.max_attempts = max_attempts
+        # 请求调优统一取自配置层（默认值与改造前一致：0.1 / 4000 / 5 秒）
+        self.temperature = float(CFG.get("request.temperature"))
+        self.max_tokens = int(CFG.get("request.max_tokens"))
+        self.backoff = float(CFG.get("request.backoff_seconds"))
         self.headers = {
             "Content-Type": "application/json",
             "Authorization": f"Bearer {self.api_key}"
@@ -241,31 +257,13 @@ class OpenAICompatOCREngine:
                   seg_index: int = 0, seg_total: int = 0, mime: str = "image/png") -> str:
         """识别单张图片（长图分段时传入 seg_index/seg_total）"""
         if seg_total > 1:
-            first_hint = ("\n6. 本段是整图的第一段：请从图像最顶部开始逐行输出，"
-                          "页面标题与小节标题（如「1. xxx」）必须原样输出，不要跳过\n"
+            first_hint = ("\n" + CFG.prompt("first_hint").strip("\n") + "\n"
                           if seg_index == 1 else "\n")
-            prompt = f"""请仔细识别这张图片（第 {page_num} 页的第 {seg_index}/{seg_total} 段）中的所有文字内容。
-段与段之间有重叠区域。
-
-要求：
-1. 只输出本段图像中实际可见的文字，不要补全、不要推测、不要重复其他段的内容
-2. 保持文字的顺序和结构
-3. 识别中文和英文
-4. 忽略手机状态栏（时间、信号、电量、图标）与纯装饰元素；不要描述图标，遇到无法识别的图形直接跳过
-5. 输出纯文本格式，不要添加任何额外说明{first_hint}
-请直接输出识别的文字内容："""
+            prompt = CFG.prompt("segment").format(
+                page_num=page_num, seg_index=seg_index,
+                seg_total=seg_total, first_hint=first_hint)
         else:
-            prompt = f"""请仔细识别这张图片中的所有文字内容。
-这是第 {page_num} 页的内容。
-
-要求：
-1. 完整提取所有可见文字
-2. 保持文字的顺序和结构
-3. 识别中文和英文
-4. 忽略手机状态栏（时间、信号、电量、图标）与纯装饰元素；不要描述图标，遇到无法识别的图形直接跳过
-5. 输出纯文本格式，不要添加任何额外说明
-
-请直接输出识别的文字内容："""
+            prompt = CFG.prompt("single").format(page_num=page_num)
         
         payload = {
             "model": self.model,
@@ -286,10 +284,10 @@ class OpenAICompatOCREngine:
                     ]
                 }
             ],
-            "temperature": 0.1,
-            "max_tokens": 4000
+            "temperature": self.temperature,
+            "max_tokens": self.max_tokens
         }
-        
+
         last_err = None
         for attempt in range(1, self.max_attempts + 1):
             try:
@@ -304,9 +302,9 @@ class OpenAICompatOCREngine:
             except (requests.exceptions.Timeout, requests.exceptions.ConnectionError) as e:
                 last_err = e
                 if attempt < self.max_attempts:
-                    wait = 5 * attempt
+                    wait = _fmt_wait(self.backoff * attempt)
                     print(f"  [云端OCR] 第 {attempt} 次请求超时/网络异常，{wait} 秒后重试（共 {self.max_attempts} 次）...")
-                    time.sleep(wait)
+                    time.sleep(float(wait))
             except Exception as e:
                 last_err = e
                 break
@@ -317,7 +315,8 @@ class SiliconFlowOCREngine(OpenAICompatOCREngine):
     """硅基流动 API OCR 引擎（默认引擎，模型 PaddleOCR-VL-1.5）"""
 
     def __init__(self, api_key: str = "", model: str = ""):
-        key = api_key or os.getenv("SILICON_FLOW_API_KEY", "")
+        conf = CFG.provider("siliconflow")
+        key = api_key or conf.get("api_key", "")
         if not key:
             raise Exception(
                 "未检测到 SILICON_FLOW_API_KEY（硅基流动 API 密钥）——本技能默认使用云端引擎，需先完成密钥配置。\n"
@@ -336,10 +335,10 @@ class SiliconFlowOCREngine(OpenAICompatOCREngine):
             )
         super().__init__(
             api_key=key,
-            model=model or os.getenv("SILICON_FLOW_OCR_MODEL", "PaddlePaddle/PaddleOCR-VL-1.5"),
-            base_url="https://api.siliconflow.cn/v1/chat/completions",
-            timeout=int(os.getenv("SILICON_FLOW_TIMEOUT", "300")),
-            max_attempts=int(os.getenv("SILICON_FLOW_MAX_ATTEMPTS", "3")),
+            model=model or conf.get("model"),
+            base_url=conf.get("base_url"),
+            timeout=int(conf.get("timeout")),
+            max_attempts=int(conf.get("max_attempts")),
         )
 
 
@@ -350,7 +349,8 @@ class XfyunMaaSOCREngine(OpenAICompatOCREngine):
     """
 
     def __init__(self, api_key: str = "", model: str = ""):
-        key = api_key or os.getenv("XFYUN_MAAS_API_KEY", "")
+        conf = CFG.provider("xfyun")
+        key = api_key or conf.get("api_key", "")
         if not key:
             raise Exception(
                 "未检测到 XFYUN_MAAS_API_KEY（讯飞星辰 MaaS 密钥）。\n"
@@ -362,11 +362,10 @@ class XfyunMaaSOCREngine(OpenAICompatOCREngine):
             )
         super().__init__(
             api_key=key,
-            model=model or os.getenv("XFYUN_OCR_MODEL", "xoppaddleocrv16"),
-            base_url=os.getenv("XFYUN_MAAS_BASE_URL",
-                               "https://maas-api.cn-huabei-1.xf-yun.com/v2/chat/completions"),
-            timeout=int(os.getenv("XFYUN_TIMEOUT", "300")),
-            max_attempts=int(os.getenv("XFYUN_MAX_ATTEMPTS", "3")),
+            model=model or conf.get("model"),
+            base_url=conf.get("base_url"),
+            timeout=int(conf.get("timeout")),
+            max_attempts=int(conf.get("max_attempts")),
         )
 
 
@@ -381,13 +380,14 @@ class OxrOCREngine:
     """
 
     def __init__(self, api_key: str = "", base_url: str = ""):
-        self.api_key = api_key or os.getenv("OXR_API_KEY", "dummy")
-        self.base_url = (base_url or os.getenv(
-            "OXR_BASE_URL", "https://free-oxr.somark.cn/api/v1")).rstrip("/")
-        self.timeout = int(os.getenv("OXR_TIMEOUT", "300"))
-        self.max_attempts = int(os.getenv("OXR_MAX_ATTEMPTS", "3"))
-        self.max_file_mb = float(os.getenv("OXR_MAX_FILE_MB", "10"))
-        self.max_pages = int(os.getenv("OXR_MAX_PAGES", "20"))
+        conf = CFG.provider("oxr")
+        self.api_key = api_key or conf.get("api_key", "dummy")
+        self.base_url = (base_url or conf.get("base_url", "")).rstrip("/")
+        self.timeout = int(conf.get("timeout"))
+        self.max_attempts = int(conf.get("max_attempts"))
+        self.max_file_mb = float(conf.get("max_file_mb"))
+        self.max_pages = int(conf.get("max_pages"))
+        self.retry_backoff = float(conf.get("retry_backoff"))
 
     def _post_parse(self, file_bytes: bytes, filename: str) -> str:
         """调用 /parse/sync，返回 markdown 文本；失败返回【OCR识别失败: ...】"""
@@ -418,19 +418,19 @@ class OxrOCREngine:
             except (requests.exceptions.Timeout, requests.exceptions.ConnectionError) as e:
                 last_err = e
                 if attempt < self.max_attempts:
-                    wait = 5 * attempt
+                    wait = _fmt_wait(self.retry_backoff * attempt)
                     print(f"  [OXR] 第 {attempt} 次请求超时/网络异常，{wait} 秒后重试"
                           f"（共 {self.max_attempts} 次）...")
-                    time.sleep(wait)
+                    time.sleep(float(wait))
             except requests.exceptions.HTTPError as e:
                 # Free API 为排队服务，突发并发/频率易返回 429，退避后重试
                 status = getattr(getattr(e, "response", None), "status_code", 0)
                 last_err = e
                 if status in (429, 500, 502, 503, 504) and attempt < self.max_attempts:
-                    wait = 8 * attempt
+                    wait = _fmt_wait(self.retry_backoff * attempt)
                     print(f"  [OXR] 第 {attempt} 次请求返回 {status}，{wait} 秒后重试"
                           f"（共 {self.max_attempts} 次）...")
-                    time.sleep(wait)
+                    time.sleep(float(wait))
                 else:
                     break
             except Exception as e:
@@ -463,15 +463,9 @@ class OxrOCREngine:
 
 class PDFOCRProcessor:
     """PDF OCR处理器 - 支持多种OCR引擎"""
-    
-    # 引擎别名：命令行参数 / 自然语言口令统一归一
-    ENGINE_ALIASES = {
-        "siliconflow": "siliconflow", "sf": "siliconflow", "硅基流动": "siliconflow",
-        "xfyun": "xfyun", "xf": "xfyun", "xingchen": "xfyun",
-        "讯飞星辰": "xfyun", "讯飞": "xfyun",
-        "oxr": "oxr", "somark": "oxr", "文档解析": "oxr", "oxr解析": "oxr",
-        "rapid": "rapid", "local": "rapid", "本地": "rapid",
-    }
+
+    # 引擎别名：命令行参数 / 自然语言口令统一归一（来自 config_defaults，属对外口令契约）
+    ENGINE_ALIASES = ENGINE_ALIASES
 
     def __init__(self, engine: Optional[str] = None):
         """
@@ -483,9 +477,9 @@ class PDFOCRProcessor:
                 - "xfyun" / "讯飞星辰"：讯飞星辰 MaaS PaddleOCR-VL-1.6（需 MaaS 密钥，免费额度）
                 - "oxr" / "文档解析"：OXR 开源文档解析模型（Free API 免鉴权，≤10MB/≤20 页）
                 - "rapid" / "本地"：RapidOCR 本地引擎（需手动安装依赖）
-                - None: 从环境变量 OCR_ENGINE 读取，默认为 "siliconflow"
+                - None: 从配置层读取 engine.default（环境变量 OCR_ENGINE 优先），默认为 "siliconflow"
         """
-        raw = (engine or os.getenv("OCR_ENGINE", "siliconflow")).strip()
+        raw = (engine or CFG.get("engine.default", "siliconflow")).strip()
         key = raw.lower() if raw.isascii() else raw
         self.engine_type = self.ENGINE_ALIASES.get(key, key)
         self.rapid_engine: Optional[RapidOCREngine] = None
@@ -496,25 +490,39 @@ class PDFOCRProcessor:
         self._init_engine()
     
     def _init_engine(self):
-        """初始化OCR引擎"""
-        if self.engine_type == "rapid":
+        """按 engine.fallback 回退链初始化；链耗尽则抛出最后一个异常
+
+        默认链（与改造前硬编码行为等价）：rapid 初始化失败 → siliconflow。
+        主引擎为云端且自身失败时，若链中没有后续项，异常原样抛出——不静默降级。
+        """
+        chain = CFG.engine_chain(self.engine_type)
+        for idx, eng in enumerate(chain):
             try:
-                self.rapid_engine = RapidOCREngine()
+                if eng == "rapid":
+                    self.rapid_engine = RapidOCREngine()
+                elif eng == "siliconflow":
+                    self.cloud_engine = SiliconFlowOCREngine()
+                elif eng == "xfyun":
+                    self.cloud_engine = XfyunMaaSOCREngine()
+                elif eng == "oxr":
+                    self.cloud_engine = OxrOCREngine()
+                else:
+                    raise ValueError(
+                        f"不支持的OCR引擎类型: {eng}"
+                        f"（可选：siliconflow / xfyun / oxr / rapid）")
+                self.engine_type = eng
+                return
             except Exception as e:
-                print(f"RapidOCR初始化失败: {e}")
-                print("将回退到默认的硅基流动云端引擎...")
-                self.engine_type = "siliconflow"
-                self.cloud_engine = SiliconFlowOCREngine()
-        elif self.engine_type == "siliconflow":
-            self.cloud_engine = SiliconFlowOCREngine()
-        elif self.engine_type == "xfyun":
-            self.cloud_engine = XfyunMaaSOCREngine()
-        elif self.engine_type == "oxr":
-            self.cloud_engine = OxrOCREngine()
-        else:
-            raise ValueError(
-                f"不支持的OCR引擎类型: {self.engine_type}"
-                f"（可选：siliconflow / xfyun / oxr / rapid）")
+                nxt = chain[idx + 1] if idx + 1 < len(chain) else None
+                if nxt is None:
+                    raise
+                if eng == "rapid":
+                    print(f"RapidOCR初始化失败: {e}")
+                    print("将回退到默认的硅基流动云端引擎..." if nxt == "siliconflow"
+                          else f"将回退到 {nxt} 引擎...")
+                else:
+                    print(f"{eng} 引擎初始化失败: {e}")
+                    print(f"将回退到 {nxt} 引擎...")
     
     def pdf_to_images(self, pdf_path: str, output_dir: Optional[str] = None) -> List[str]:
         """
@@ -730,7 +738,7 @@ class PDFOCRProcessor:
         return {
             "text": "\n\n".join(text_parts),
             "page_count": len(images),
-            "engine": "siliconflow"
+            "engine": self.engine_type
         }
     
     def ocr_image_file(self, image_path: str) -> Dict[str, Any]:
@@ -763,18 +771,13 @@ class PDFOCRProcessor:
             
             width, height = img.size
             pixels = width * height
-            ratio_threshold = float(os.getenv("OCR_LONG_RATIO", "3.0"))
-            max_pixels = int(os.getenv("OCR_MAX_PIXELS", "4000000"))
-            seg_h = int(os.getenv("OCR_SEG_HEIGHT", "2000"))
-            overlap_ratio = float(os.getenv("OCR_SEG_OVERLAP", "0.10"))
-            # 长图并发：讯飞星辰默认 4；OXR Free API 排队处理（并发易 429）默认串行
-            if self.engine_type == "xfyun":
-                default_conc = "4"
-            elif self.engine_type == "oxr":
-                default_conc = "1"
-            else:
-                default_conc = "2"
-            concurrency = max(1, int(os.getenv("OCR_SEG_CONCURRENCY", default_conc)))
+            ratio_threshold = float(CFG.get("long_image.ratio"))
+            max_pixels = int(CFG.get("long_image.max_pixels"))
+            seg_h = int(CFG.get("long_image.seg_height"))
+            overlap_ratio = float(CFG.get("long_image.overlap"))
+            first_ratio = float(CFG.get("long_image.first_seg_ratio"))
+            # 并发：OCR_SEG_CONCURRENCY 优先；否则按引擎取 long_image.concurrency.<engine>
+            concurrency = CFG.concurrency(self.engine_type)
             
             is_long = (height / max(1, width) >= ratio_threshold) or (pixels > max_pixels)
             
@@ -788,7 +791,7 @@ class PDFOCRProcessor:
             # 长图：按高度切分为多段，逐段识别后拼接去重
             # 首段取 60% 段高，避免顶部状态栏/横幅拉高首段导致模型漏读正文
             boxes = _long_image_segments(width, height, seg_h, overlap_ratio,
-                                         first_h=int(seg_h * 0.6))
+                                         first_h=int(seg_h * first_ratio))
             total = len(boxes)
             overlap_px = int(seg_h * overlap_ratio)
             print(f"  [长图切分] {width}x{height}（1:{height / max(1, width):.2f}，"

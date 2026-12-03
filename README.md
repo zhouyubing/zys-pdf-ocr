@@ -2,7 +2,7 @@
 
 > **版本说明（开源版）**：本仓库为**开源版**，采用 MIT 许可，可自由使用、修改与再分发。WorkBuddy 技能市场可能提供能力范围与支持方式不同的**付费版**；两者不承诺同步发布，本仓库内容不构成对付费版功能的承诺。
 >
-> 当前同步至 **v1.2.0**：四引擎（硅基流动 / 讯飞星辰 MaaS / OXR / RapidOCR）＋ 长图自动切分。
+> 当前同步至 **v1.3.0**：四引擎（硅基流动 / 讯飞星辰 MaaS / OXR / RapidOCR）＋ 长图自动切分 ＋ 可选的用户级配置（`config.yaml`）。
 
 一个支持多种 OCR 引擎的 PDF / 图片文字提取技能，可从影印版 PDF 与 JPG、PNG 等图片中提取中英文文字（云端优先，默认硅基流动）。
 
@@ -39,6 +39,43 @@ pip install rapidocr_onnxruntime
 ```
 
 ## 配置
+
+> **配置分三层，优先级从高到低：环境变量（含 `.env`）→ `config.yaml` → 内置默认值。**
+> 所有读取经 `scripts/profile.py` 单一入口；不创建 `config.yaml` 也能正常使用，存量 `.env` 用法完全不变。
+
+### 用户配置（config.yaml，可选）
+
+需要把配置与技能目录分离时（换机不丢、密钥不进包、按账号调参），写入：
+
+```
+~/.workbuddy/skill-data/zys-pdf-ocr/config.yaml
+```
+
+统一用 `scripts/profile.py` 读写：
+
+```bash
+python scripts/profile.py check            # 开工第一步：依赖 + 配置 + 双源冲突
+python scripts/profile.py show             # 全量配置 + 每项生效来源（default/file/env）
+python scripts/profile.py set long_image.seg_height 1800
+python scripts/profile.py init --from-env  # 由现有 .env 生成（默认 dry-run，不改文件）
+```
+
+| 分组 | 键 | 默认 |
+| --- | --- | --- |
+| 路由 | `engine.default` / `engine.fallback.<engine>` | `siliconflow` / 仅 `rapid → siliconflow` |
+| 硅基流动 | `providers.siliconflow.{api_key,model,base_url,timeout,max_attempts}` | VL-1.5 / 300s / 3 |
+| 讯飞星辰 | `providers.xfyun.{api_key,model,base_url,timeout,max_attempts}` | v16 / 300s / 3 |
+| OXR | `providers.oxr.{api_key,base_url,timeout,max_attempts,max_file_mb,max_pages,retry_backoff}` | dummy / 10MB / 20 页 / 8s |
+| 请求 | `request.{temperature,max_tokens,backoff_seconds}` | 0.1 / 4000 / 5 |
+| 长图 | `long_image.{ratio,max_pixels,seg_height,overlap,first_seg_ratio,concurrency.<engine>}` | 3.0 / 4e6 / 2000 / 0.10 / 0.6 |
+| 提示词 | `prompts.{dir,single,segment,first_hint}` | 包内 `templates/prompts/` |
+
+**引擎回退按引擎声明**：`engine.fallback.<engine>` 默认为空，即云端引擎初始化失败直接报错，
+不会悄悄换成其他引擎。唯一默认回退是 `rapid → siliconflow`。需要跨引擎容错时显式配置：
+`python scripts/profile.py set engine.fallback.xfyun siliconflow`。
+
+⚠️ 迁移到 `config.yaml` 后**请移走 `.env`**：环境变量优先级更高，留着会让同名键静默失效；
+`profile.py check` 会逐项列出双源冲突。
 
 ### 环境变量配置
 
@@ -328,9 +365,15 @@ print(result['text'])
 6. **RapidOCR 初始化失败**：`ModuleNotFoundError`——`pip install rapidocr_onnxruntime`（默认会自动回退云端）
 7. **PDF 转图片失败**：`No module named 'fitz'`——`pip install pymupdf`
 8. **识别结果为空**：确认是扫描版；换另一个引擎比读；确认原件清晰度
+9. **改了 `config.yaml` 却没生效**：环境变量（含 `.env`）优先级更高——`profile.py check` 看双源冲突，或移走 `.env`
+10. **启动即报「配置非法」**：取值超出允许范围（如 `overlap=0.6`），按提示改值；`profile.py check` 一次列全
 
 ## 版本记录
 
+- **v1.3.0**：新增用户级配置层（`~/.workbuddy/skill-data/zys-pdf-ocr/config.yaml`）与 `scripts/profile.py`
+  统一入口；21 个配置项全部收口（新增硅基流动 `base_url`、`temperature`、`max_tokens`、退避基数可配）；
+  引擎回退改为按引擎声明（云端引擎失败即报错，不再静默换引擎）；提示词外置到 `templates/prompts/`；
+  修正逐页识别返回的 `engine` 字段（此前固定写 `siliconflow`）
 - **v1.2.0**：新增讯飞星辰 MaaS 与 OXR 引擎、长图自动切分与拼接去重、OXR 整份文档解析与超限降级
 - **v1.0.0 → v1.2.0 之间**：环境配置模板随包分发（`assets/env.example`）、依赖缺失自动安装（未单独变更版本号）
 - **v1.0.0**：首个版本，硅基流动 + RapidOCR 双引擎

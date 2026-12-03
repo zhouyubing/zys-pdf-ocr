@@ -1,0 +1,618 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""profile.py — 用户配置唯一读写入口（PDF OCR 助手）
+
+**铁律**：任何脚本只能通过本模块取配置，禁止各自读 .env / config.yaml。
+理由：优先级、类型转换、缺项降级若分散实现，必然出现「这个引擎能配、那个报错」。
+
+优先级（高 → 低）：
+    显式参数（调用方入参） ＞ 环境变量（含技能根目录 .env） ＞ L1 config.yaml ＞ L0 config_defaults.py
+
+「环境变量优先于配置文件」是刻意设计：存量用户全靠 .env 工作，若文件优先，
+新增 L1 后旧 .env 会被静默旁路——属不可接受的破坏性变更。
+
+用法：
+  profile.py show [--reveal]              # 全量配置 + 每项的生效来源（敏感项打码）
+  profile.py get <点分键>                  # 如 providers.oxr.max_pages
+  profile.py set <点分键> <值>             # 写入 L1（先备份）
+  profile.py path <skill|config|data|prompts>
+  profile.py check [--strict]             # 依赖 + 配置 + 双源冲突自检
+  profile.py init --from-env [--write]    # 由现有 .env 生成 L1；默认 dry-run 只打印
+
+退出码：0 正常／1 配置不完整或非法／2 参数或环境错误／3 依赖缺失
+"""
+import argparse
+import os
+import shutil
+import sys
+from pathlib import Path
+
+try:
+    import yaml
+except ImportError:  # pragma: no cover
+    yaml = None
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from config_defaults import (  # noqa: E402
+    DEFAULTS, ENGINE_ALIASES, ENV_MAP, SECRET_KEYS,
+)
+
+SKILL_DIR = Path(__file__).resolve().parent.parent
+SLUG = SKILL_DIR.name
+# L1 数据目录：默认 ~/.workbuddy/skill-data/<slug>/；
+# 可用 ZYS_PDF_OCR_L1_DIR 覆盖（换机迁移、便携部署与自动化测试用）
+L1_DIR = Path(os.environ.get("ZYS_PDF_OCR_L1_DIR")
+              or (Path(os.path.expanduser("~")) / ".workbuddy" / "skill-data" / SLUG))
+L1_FILE = L1_DIR / "config.yaml"
+ENV_FILE = SKILL_DIR / ".env"
+DEFAULT_PROMPT_DIR = SKILL_DIR / "templates" / "prompts"
+
+MISSING = object()
+
+
+# ---------------- 基础工具 ----------------
+def _deep_get(tree, dotted, default=MISSING):
+    cur = tree
+    for part in dotted.split("."):
+        if not isinstance(cur, dict) or part not in cur:
+            return default
+        cur = cur[part]
+    return cur
+
+
+def _deep_set(tree, dotted, value):
+    parts = dotted.split(".")
+    cur = tree
+    for part in parts[:-1]:
+        nxt = cur.get(part)
+        if not isinstance(nxt, dict):
+            nxt = {}
+            cur[part] = nxt
+        cur = nxt
+    cur[parts[-1]] = value
+
+
+def _deep_merge(base: dict, overlay: dict) -> dict:
+    out = dict(base)
+    for k, v in (overlay or {}).items():
+        if isinstance(v, dict) and isinstance(out.get(k), dict):
+            out[k] = _deep_merge(out[k], v)
+        else:
+            out[k] = v
+    return out
+
+
+def _leaf_keys(tree, prefix=""):
+    for k, v in tree.items():
+        key = f"{prefix}{k}"
+        if isinstance(v, dict):
+            yield from _leaf_keys(v, key + ".")
+        else:
+            yield key
+
+
+def _coerce(raw: str, like):
+    """按 L0 默认值的类型转换环境变量字符串"""
+    if isinstance(like, bool):
+        return raw.strip().lower() in ("1", "true", "yes", "on")
+    if isinstance(like, int):
+        return int(float(raw))  # 容忍 "3.0"
+    if isinstance(like, float):
+        return float(raw)
+    if isinstance(like, list):
+        return [s.strip() for s in raw.split(",") if s.strip()]
+    return raw
+
+
+def _norm_engine(value) -> str:
+    raw = str(value or "").strip()
+    key = raw.lower() if raw.isascii() else raw
+    return ENGINE_ALIASES.get(key, key)
+
+
+def _mask(value: str) -> str:
+    s = str(value or "")
+    if len(s) <= 8:
+        return "***" if s else "（空）"
+    return f"{s[:4]}…{s[-4:]}（{len(s)} 位）"
+
+
+def load_dotenv_file():
+    """加载技能根目录 .env（不覆盖已存在的真实环境变量）"""
+    if not ENV_FILE.is_file():
+        return False
+    try:
+        from dotenv import load_dotenv
+    except ImportError:
+        return False
+    load_dotenv(ENV_FILE, override=False)
+    return True
+
+
+# ---------------- 校验 ----------------
+def _validate_value(key, value):
+    """返回错误文案或 None"""
+    def is_int(v):
+        return isinstance(v, int) and not isinstance(v, bool)
+
+    if key in ("providers.siliconflow.timeout", "providers.xfyun.timeout",
+               "providers.oxr.timeout"):
+        if not is_int(value) or value < 10:
+            return "必须是 ≥10 的整数（秒）"
+    if key.endswith(".max_attempts"):
+        if not is_int(value) or value < 1:
+            return "必须是 ≥1 的整数"
+    if key == "request.temperature":
+        if not isinstance(value, (int, float)) or not (0 <= float(value) <= 2):
+            return "必须在 0–2 之间"
+    if key == "request.max_tokens":
+        if not is_int(value) or value < 256:
+            return "必须是 ≥256 的整数"
+    if key == "request.backoff_seconds":
+        if not isinstance(value, (int, float)) or value < 0:
+            return "必须 ≥0"
+    if key == "providers.oxr.max_file_mb":
+        if not isinstance(value, (int, float)) or value <= 0:
+            return "必须 >0"
+    if key == "providers.oxr.max_pages":
+        if not is_int(value) or value < 1:
+            return "必须是 ≥1 的整数"
+    if key == "providers.oxr.retry_backoff":
+        if not isinstance(value, (int, float)) or value < 0:
+            return "必须 ≥0"
+    if key == "long_image.ratio":
+        if not isinstance(value, (int, float)) or value <= 1:
+            return "必须 >1（宽高比阈值）"
+    if key == "long_image.max_pixels":
+        if not is_int(value) or value < 100000:
+            return "必须是 ≥100000 的整数"
+    if key == "long_image.seg_height":
+        if not is_int(value) or not (200 <= value <= 20000):
+            return "必须在 200–20000 之间"
+    if key == "long_image.overlap":
+        if not isinstance(value, (int, float)) or not (0 <= float(value) < 0.5):
+            return "必须在 [0, 0.5) 之间"
+    if key == "long_image.first_seg_ratio":
+        if not isinstance(value, (int, float)) or not (0 < float(value) <= 1):
+            return "必须在 (0, 1] 之间"
+    if key.startswith("long_image.concurrency."):
+        if not is_int(value) or value < 1:
+            return "必须是 ≥1 的整数"
+    if key == "engine.default":
+        if not isinstance(value, str) or _norm_engine(value) not in \
+                ("siliconflow", "xfyun", "oxr", "rapid"):
+            return "必须为 siliconflow / xfyun / oxr / rapid（含中文别名）"
+    if key.startswith("engine.fallback."):
+        if not isinstance(value, list) or any(
+                _norm_engine(x) not in ("siliconflow", "xfyun", "oxr", "rapid")
+                for x in value):
+            return "必须是引擎 id 列表，如 [siliconflow]；留空 [] 表示不回退"
+        if key.split(".")[-1] in [_norm_engine(x) for x in value]:
+            return "回退目标不能是该引擎自身"
+    return None
+
+
+class Config:
+    """一次加载，多处读取；不缓存到磁盘"""
+
+    def __init__(self, use_env=True, load_dotenv=True):
+        self.warnings = []
+        if load_dotenv and use_env:
+            load_dotenv_file()
+        self.file_layer, self.file_error = self._load_file()
+        self.env_layer, self.env_conflicts = self._load_env(use_env)
+        self.effective = _deep_merge(
+            _deep_merge(DEFAULTS, self.file_layer), self.env_layer)
+        self.sources = self._build_sources()
+
+    # ----- 各层 -----
+    def _load_file(self):
+        if yaml is None:
+            return {}, "缺少 pyyaml，无法读取 L1 配置"
+        if not L1_FILE.is_file():
+            return {}, None
+        try:
+            data = yaml.safe_load(L1_FILE.read_text(encoding="utf-8")) or {}
+            if not isinstance(data, dict):
+                return {}, f"L1 配置根节点必须是映射：{L1_FILE}"
+            return data, None
+        except Exception as e:  # 文件损坏 → 降级 L0，不阻断开工
+            self.warnings.append(
+                f"L1 配置无法解析，已降级使用 L0 默认值：{e}")
+            return {}, f"L1 配置无法解析：{e}"
+
+    def _load_env(self, use_env):
+        layer, conflicts = {}, []
+        if not use_env:
+            return layer, conflicts
+        for env_name, dotted in ENV_MAP.items():
+            raw = os.environ.get(env_name)
+            if raw is None or raw.strip() == "":
+                continue
+            if dotted.endswith("__current__"):
+                continue  # 并发由 concurrency() 单独处理
+            like = _deep_get(DEFAULTS, dotted, "")
+            try:
+                value = _coerce(raw, like)
+            except (TypeError, ValueError):
+                self.warnings.append(
+                    f"环境变量 {env_name}={raw!r} 无法按 {type(like).__name__} 解析，已忽略")
+                continue
+            _deep_set(layer, dotted, value)
+            fv = _deep_get(self.file_layer, dotted)
+            if fv is not MISSING and fv != value:
+                conflicts.append((env_name, dotted, fv, value))
+        return layer, conflicts
+
+    def _build_sources(self):
+        sources = {}
+        env_keys = set(_leaf_keys(self.env_layer))
+        file_keys = set(_leaf_keys(self.file_layer))
+        for key in _leaf_keys(self.effective):
+            if key in env_keys:
+                sources[key] = "env"
+            elif key in file_keys:
+                sources[key] = "file"
+            else:
+                sources[key] = "default"
+        return sources
+
+    # ----- 读取 -----
+    def get(self, dotted, default=MISSING):
+        value = _deep_get(self.effective, dotted, MISSING)
+        if value is MISSING:
+            if default is not MISSING:
+                return default
+            raise KeyError(f"配置项不存在：{dotted}")
+        return value
+
+    def provider(self, engine):
+        eng = _norm_engine(engine)
+        data = _deep_get(self.effective, f"providers.{eng}", None)
+        if data is None:
+            raise KeyError(f"未知服务商：{engine}")
+        return dict(data)
+
+    def concurrency(self, engine):
+        """当前引擎的长图并发：环境变量 > L1 按引擎值 > L0 默认"""
+        eng = _norm_engine(engine)
+        raw = os.environ.get("OCR_SEG_CONCURRENCY", "").strip()
+        if raw:
+            try:
+                return max(1, int(float(raw)))
+            except ValueError:
+                self.warnings.append(
+                    f"OCR_SEG_CONCURRENCY={raw!r} 不是数字，已按引擎默认值处理")
+        return max(1, int(_deep_get(self.effective,
+                                    f"long_image.concurrency.{eng}", 2)))
+
+    def prompt_dir(self) -> Path:
+        custom = str(self.get("prompts.dir", "") or "").strip()
+        return Path(custom).expanduser() if custom else DEFAULT_PROMPT_DIR
+
+    def prompt(self, which) -> str:
+        name = self.get(f"prompts.{which}")
+        path = self.prompt_dir() / name
+        if not path.is_file():
+            raise FileNotFoundError(
+                f"提示词模板缺失：{path}（可用 profile.py path prompts 查看模板目录）")
+        return path.read_text(encoding="utf-8")
+
+    def engine_chain(self, primary):
+        """主引擎 + **该引擎专属**回退链（去重、去掉主引擎自身）
+
+        回退按引擎声明：engine.fallback.<engine>。默认只有 rapid → siliconflow；
+        云端引擎默认为空链，即初始化失败直接报错——不静默换引擎。
+        """
+        eng = _norm_engine(primary)
+        chain = [eng]
+        for item in self.get(f"engine.fallback.{eng}", []) or []:
+            nxt = _norm_engine(item)
+            if nxt not in chain:
+                chain.append(nxt)
+        return chain
+
+    def errors(self):
+        errs = []
+        for key in _leaf_keys(self.effective):
+            msg = _validate_value(key, self.get(key))
+            if msg:
+                errs.append((key, msg, self.get(key)))
+        # 回退链与默认引擎重复是允许的：engine_chain() 会去重（主引擎始终排首位）
+        return errs
+
+    def raise_if_invalid(self):
+        errs = self.errors()
+        if errs:
+            detail = "；".join(f"{k}={v!r}（{m}）" for k, m, v in errs)
+            raise ValueError(f"配置非法：{detail}。请用 profile.py check 查看")
+        return self
+
+
+_CACHE = {}
+
+
+def get_config(**kw) -> Config:
+    """模块级便捷入口：同一进程内复用（环境变量在进程内不变）"""
+    if "cfg" not in _CACHE:
+        _CACHE["cfg"] = Config(**kw)
+    return _CACHE["cfg"]
+
+
+def reset_cache():
+    _CACHE.clear()
+
+
+# ---------------- CLI ----------------
+def _cmd_show(args):
+    cfg = Config()
+    rows = []
+    for key in _leaf_keys(cfg.effective):
+        val = cfg.get(key)
+        if key in SECRET_KEYS and not args.reveal and val:
+            shown = _mask(val)
+        else:
+            shown = json_like(val)
+        rows.append((key, shown, cfg.sources.get(key, "default")))
+    w = max(len(r[0]) for r in rows)
+    print(f"{'配置项'.ljust(w)}  来源     值")
+    print("-" * (w + 44))
+    for k, v, s in rows:
+        print(f"{k.ljust(w)}  {s:<8} {v}")
+    for warn in cfg.warnings:
+        print(f"[WARN] {warn}", file=sys.stderr)
+    return 0
+
+
+def json_like(v):
+    if isinstance(v, str):
+        return v if v else "（空）"
+    if isinstance(v, list):
+        return "[" + ", ".join(str(x) for x in v) + "]"
+    return str(v)
+
+
+def _cmd_get(args):
+    cfg = Config()
+    try:
+        val = cfg.get(args.key)
+    except KeyError as e:
+        print(f"[ERROR] {e}", file=sys.stderr)
+        return 2
+    if args.key in SECRET_KEYS and not args.reveal:
+        print(_mask(val))
+    else:
+        print(json_like(val))
+    return 0
+
+
+def _cmd_set(args):
+    if yaml is None:
+        print("[ERROR] 缺少 pyyaml，无法写入配置：pip install pyyaml", file=sys.stderr)
+        return 3
+    key = args.key
+    like = _deep_get(DEFAULTS, key, MISSING)
+    if like is MISSING:
+        print(f"[ERROR] 未知配置项：{key}（用 show 查看可用键）", file=sys.stderr)
+        return 2
+    if isinstance(like, dict):
+        print(f"[ERROR] {key} 是分组节点，请指定具体子键（如 {key}.rapid）", file=sys.stderr)
+        return 2
+    try:
+        value = _coerce(args.value, like)
+    except (TypeError, ValueError):
+        print(f"[ERROR] 值 {args.value!r} 无法转换为 {type(like).__name__}", file=sys.stderr)
+        return 2
+    msg = _validate_value(key, value)
+    if msg:
+        print(f"[ERROR] {key}={value!r} 非法：{msg}", file=sys.stderr)
+        return 2
+
+    data = {}
+    if L1_FILE.is_file():
+        data = yaml.safe_load(L1_FILE.read_text(encoding="utf-8")) or {}
+        bak = L1_FILE.with_suffix(".yaml.bak")
+        shutil.copy2(L1_FILE, bak)
+        print(f"[backup] {bak}")
+    _deep_set(data, key, value)
+    L1_DIR.mkdir(parents=True, exist_ok=True)
+    L1_FILE.write_text(
+        yaml.safe_dump(data, allow_unicode=True, sort_keys=False), encoding="utf-8")
+    print(f"[ok] {key} = {json_like(value)} → {L1_FILE}")
+    return 0
+
+
+def _cmd_path(args):
+    mapping = {
+        "skill": SKILL_DIR,
+        "config": L1_FILE,
+        "data": L1_DIR,
+        "prompts": Config().prompt_dir(),
+    }
+    if args.name not in mapping:
+        print(f"[ERROR] 未知别名：{args.name}（可选：{', '.join(mapping)}）", file=sys.stderr)
+        return 2
+    print(mapping[args.name])
+    return 0
+
+
+def _cmd_check(args):
+    code = 0
+    cfg = Config()
+    print("== 依赖 ==")
+    miss = []
+    if yaml is None:
+        miss.append("pyyaml")
+    try:
+        import requests  # noqa: F401
+    except ImportError:
+        miss.append("requests")
+    try:
+        import fitz  # noqa: F401
+    except ImportError:
+        miss.append("pymupdf")
+    try:
+        import PIL  # noqa: F401
+    except ImportError:
+        miss.append("pillow")
+    if miss:
+        print(f"  ❌ 缺失：{', '.join(miss)}")
+        code = 3
+    else:
+        print("  ✅ 必需依赖齐备")
+
+    print("== 配置 ==")
+    errs = cfg.errors()
+    if errs:
+        code = 1
+        for k, m, v in errs:
+            print(f"  ❌ {k} = {v!r}：{m}")
+    else:
+        print("  ✅ 取值合法")
+
+    if cfg.file_error:
+        code = 1
+        print(f"  ❌ {cfg.file_error}")
+    for warn in cfg.warnings:
+        print(f"  ⚠️ {warn}")
+
+    print("== 双源冲突（env 覆盖 L1） ==")
+    if cfg.env_conflicts:
+        for env_name, key, fv, ev in cfg.env_conflicts:
+            print(f"  ⚠️ {key}：L1={json_like(fv)} / {env_name}={json_like(ev)} → 以 env 为准")
+        if args.strict:
+            code = 1
+    else:
+        print("  ✅ 无冲突")
+
+    print("== 引擎可用性 ==")
+    default_eng = _norm_engine(cfg.get("engine.default"))
+    for eng in cfg.engine_chain(default_eng):
+        if eng == "rapid":
+            try:
+                import rapidocr_onnxruntime  # noqa: F401
+                print(f"  ✅ rapid（本地依赖已装）")
+            except ImportError:
+                print(f"  ⚠️ rapid（本地依赖未装，按回退链切换）")
+        else:
+            has_key = bool(str(cfg.provider(eng).get("api_key", "")).strip())
+            print(f"  {'✅' if has_key else '❌'} {eng}（密钥{'已配置' if has_key else '未配置'}）")
+            if not has_key and eng == default_eng:
+                code = max(code, 1)
+    return code
+
+
+def _mask_secrets(tree):
+    """深拷贝并把敏感键替换为打码值（预览/日志用）"""
+    import copy as _copy
+    out = _copy.deepcopy(tree)
+    for key in SECRET_KEYS:
+        val = _deep_get(out, key, MISSING)
+        if val is not MISSING and val:
+            _deep_set(out, key, _mask(val))
+    return out
+
+
+def _cmd_init(args):
+    if yaml is None:
+        print("[ERROR] 缺少 pyyaml", file=sys.stderr)
+        return 3
+    try:
+        from dotenv import dotenv_values
+    except ImportError:
+        print("[ERROR] 缺少 python-dotenv", file=sys.stderr)
+        return 3
+    if not ENV_FILE.is_file():
+        print(f"[ERROR] 未找到 {ENV_FILE}", file=sys.stderr)
+        return 2
+    raw = dotenv_values(ENV_FILE)
+    data, mapped, skipped = {}, [], []
+    for env_name, val in raw.items():
+        dotted = ENV_MAP.get(env_name)
+        if not dotted or dotted.endswith("__current__"):
+            if env_name in ("OCR_SEG_CONCURRENCY",):
+                continue
+            skipped.append(env_name)
+            continue
+        if val is None or str(val).strip() == "":
+            continue
+        like = _deep_get(DEFAULTS, dotted, "")
+        try:
+            value = _coerce(str(val), like)
+        except (TypeError, ValueError):
+            skipped.append(env_name)
+            continue
+        _deep_set(data, dotted, value)
+        mapped.append((env_name, dotted, "***" if dotted in SECRET_KEYS else json_like(value)))
+
+    print(f"迁移源：{ENV_FILE}")
+    print(f"识别 {len(raw)} 个变量 → 可迁移 {len(mapped)} 项，跳过 {len(skipped)} 项")
+    print("-" * 62)
+    for env_name, dotted, shown in mapped:
+        print(f"  {env_name:<26} → {dotted:<34} {shown}")
+    if skipped:
+        print("  跳过（无对应配置项）：" + ", ".join(skipped))
+    print("-" * 62)
+    print("生成内容（敏感项已打码，--write 时写入真实值）：")
+    preview = _mask_secrets(data)
+    print(yaml.safe_dump(preview, allow_unicode=True, sort_keys=False))
+
+    if not args.write:
+        print("[dry-run] 未写入。确认无误后加 --write 落盘到：")
+        print(f"          {L1_FILE}")
+        return 0
+    L1_DIR.mkdir(parents=True, exist_ok=True)
+    if L1_FILE.is_file():
+        bak = L1_FILE.with_suffix(".yaml.bak")
+        shutil.copy2(L1_FILE, bak)
+        print(f"[backup] {bak}")
+    L1_FILE.write_text(
+        yaml.safe_dump(data, allow_unicode=True, sort_keys=False), encoding="utf-8")
+    print(f"[ok] 已写入 {L1_FILE}")
+    print("提示：.env 未被改动（env 优先级更高，若要验证 L1 生效请先移走 .env）")
+    return 0
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(description="PDF OCR 助手 · 配置唯一入口")
+    sub = ap.add_subparsers(dest="cmd", required=True)
+
+    p = sub.add_parser("show", help="查看全量配置与生效来源")
+    p.add_argument("--reveal", action="store_true", help="显示密钥明文")
+    p.set_defaults(func=_cmd_show)
+
+    p = sub.add_parser("get", help="读取单个配置项")
+    p.add_argument("key")
+    p.add_argument("--reveal", action="store_true")
+    p.set_defaults(func=_cmd_get)
+
+    p = sub.add_parser("set", help="写入 L1 配置")
+    p.add_argument("key")
+    p.add_argument("value")
+    p.set_defaults(func=_cmd_set)
+
+    p = sub.add_parser("path", help="路径别名")
+    p.add_argument("name", nargs="?", default="config")
+    p.set_defaults(func=_cmd_path)
+
+    p = sub.add_parser("check", help="自检")
+    p.add_argument("--strict", action="store_true", help="双源冲突也判失败")
+    p.set_defaults(func=_cmd_check)
+
+    p = sub.add_parser("init", help="由 .env 生成 L1（默认 dry-run）")
+    p.add_argument("--from-env", action="store_true", help="从技能根目录 .env 迁移（当前唯一来源）")
+    p.add_argument("--write", action="store_true", help="实际写入（默认只打印）")
+    p.set_defaults(func=_cmd_init)
+
+    args = ap.parse_args(argv)
+    try:
+        return args.func(args)
+    except SystemExit:
+        raise
+    except Exception as e:
+        print(f"[ERROR] {type(e).__name__}: {e}", file=sys.stderr)
+        return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())

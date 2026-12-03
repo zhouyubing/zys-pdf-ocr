@@ -8,7 +8,7 @@ display_name: PDF OCR助手
 displayName: PDF OCR助手
 display_name_en: PDF OCR Tool
 summary: 多引擎OCR技能：从影印版PDF与图片中提取文字，默认硅基流动 PaddleOCR-VL-1.5，可选讯飞星辰 PaddleOCR-VL-1.6（免费额度、长图更快）、OXR 文档解析（免鉴权、输出 markdown 结构）与 RapidOCR 本地引擎。
-version: 1.2.0
+version: 1.3.0
 author: 周永三
 category: productivity
 license: MIT
@@ -64,6 +64,10 @@ pip install rapidocr_onnxruntime
 
 ## 环境变量配置
 
+> **配置分三层，优先级从高到低：环境变量（含 `.env`）→ `config.yaml` → 内置默认值。**
+> 所有读取都经 `scripts/profile.py` 单一入口；**`.env` 用法完全保留**，不配置 `config.yaml` 也能正常使用。
+> 需要持久化配置（换机不丢、密钥不随技能目录走）时，见下方「用户配置」。
+
 1. 复制 `assets/env.example` 为技能根目录下的 `.env`（未配置密钥时调用将直接失败，并返回包含注册链接的配置指引；也可在会话中直接把 API 密钥发给助手代配）
 2. 根据需要配置以下选项：
 
@@ -98,6 +102,57 @@ XFYUN_MAX_ATTEMPTS=3
 OXR_TIMEOUT=300
 OXR_MAX_ATTEMPTS=3
 ```
+
+## 用户配置（config.yaml，可选）
+
+需要把配置与技能目录分离时（换机不丢、密钥不进包、按账号调参），写入 **L1 配置**：
+
+```
+~/.workbuddy/skill-data/zys-pdf-ocr/config.yaml
+```
+
+统一用 `scripts/profile.py` 读写，**不要手改后不校验**：
+
+```bash
+python scripts/profile.py check            # 开工第一步：依赖 + 配置 + 双源冲突
+python scripts/profile.py show             # 全量配置 + 每项生效来源（default/file/env）
+python scripts/profile.py get providers.oxr.max_pages
+python scripts/profile.py set long_image.seg_height 1800
+python scripts/profile.py path config      # 输出 L1 配置文件路径
+```
+
+| 分组 | 键 | 默认 |
+| --- | --- | --- |
+| 路由 | `engine.default` / `engine.fallback.<engine>` | `siliconflow` / 仅 `rapid → siliconflow` |
+| 硅基流动 | `providers.siliconflow.{api_key,model,base_url,timeout,max_attempts}` | VL-1.5 / 300s / 3 |
+| 讯飞星辰 | `providers.xfyun.{api_key,model,base_url,timeout,max_attempts}` | v16 / 300s / 3 |
+| OXR | `providers.oxr.{api_key,base_url,timeout,max_attempts,max_file_mb,max_pages,retry_backoff}` | dummy / 10MB / 20 页 / 8s |
+| 请求 | `request.{temperature,max_tokens,backoff_seconds}` | 0.1 / 4000 / 5 |
+| 长图 | `long_image.{ratio,max_pixels,seg_height,overlap,first_seg_ratio,concurrency.<engine>}` | 3.0 / 4e6 / 2000 / 0.10 / 0.6 |
+| 提示词 | `prompts.{dir,single,segment,first_hint}` | 技能内 `templates/prompts/` |
+
+**从现有 `.env` 迁移**（默认只打印，不落盘）：
+
+```bash
+python scripts/profile.py init --from-env           # dry-run：输出映射表 + 生成的 YAML
+python scripts/profile.py init --from-env --write   # 确认后写入 L1（先备份旧文件）
+```
+
+⚠️ **迁移后必须移走技能根目录的 `.env`**：环境变量优先级高于 L1，`.env` 留着会让 `config.yaml` 的
+同名键静默失效。`profile.py check` 会把这类双源冲突逐项列出。
+
+**行为约定**：取值非法（如 `overlap=0.6`）→ 启动即报错并给出行内提示，不静默回退；
+`config.yaml` 无法解析 → 降级 L0 默认值并告警，不阻断开工。
+
+**引擎回退按引擎声明**：`engine.fallback.<engine>` 默认为空，即**云端引擎初始化失败直接报错**，
+不会偷偷换成别的引擎（避免"请求讯飞、实际跑硅基"导致结论失真）。唯一默认回退是
+`rapid → siliconflow`（本地依赖缺失时）。如需跨引擎容错，显式配置：
+
+```bash
+python scripts/profile.py set engine.fallback.xfyun siliconflow   # 允许讯飞失败时改用硅基
+```
+
+高级：设置 `ZYS_PDF_OCR_L1_DIR` 可把 L1 目录指到别处（便携部署 / 换机迁移 / 自动化测试）。
 
 ## 快速开始
 
@@ -263,7 +318,7 @@ print(result['text'])
 {
     "text": "识别的完整文本内容",
     "page_count": 页数,  # 图片文件始终为1
-    "engine": "rapid" | "siliconflow" | "xfyun"  # 使用的OCR引擎
+    "engine": "rapid" | "siliconflow" | "xfyun" | "oxr"  # 实际使用的OCR引擎
 }
 ```
 
@@ -286,6 +341,9 @@ print(result['text'])
 | `OCR_SEG_HEIGHT` | 2000 | 分段高度（px） |
 | `OCR_SEG_OVERLAP` | 0.10 | 段间重叠比例 |
 | `OCR_SEG_CONCURRENCY` | 讯飞星辰 4 / 硅基流动 2 / OXR 1 | 并发段数（设 1 为最稳串行） |
+
+> 长图参数也可在 `config.yaml` 的 `long_image.*` 中设置（`first_seg_ratio` 仅配置文件支持）；
+> 环境变量优先。全部配置项见「用户配置」一节。
 
 **实测基线**（同一张 1220×8107 长图，5 段）：
 
@@ -487,6 +545,15 @@ print(result['text'])
      - 检查PDF是否为扫描版（非文本PDF）
      - 尝试切换另一个云端引擎（讯飞星辰 / OXR / 硅基流动）
      - 确保PDF或图片清晰可读
+
+10. **改了 `config.yaml` 却没有生效**
+   - 原因：环境变量（含技能根目录 `.env`）优先级高于 L1 配置，同名键会被覆盖
+   - 排查：`python scripts/profile.py check` 看「双源冲突」；`python scripts/profile.py show` 看每项的「来源」列（default / file / env）
+   - 解决：移走不再需要的 `.env`，或删掉 `.env` 中对应行
+
+11. **启动即报「配置非法」**
+   - 原因：`config.yaml` 或环境变量取值超出允许范围（如 `overlap=0.6`、`seg_height=100`）
+   - 解决：按错误文案改值；`python scripts/profile.py check` 一次列出全部问题
 
 ## 许可证
 
