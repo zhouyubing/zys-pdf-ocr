@@ -12,5 +12,12 @@
     "*.log",
     "pdf_images"
   ],
-  "editions": {}
+  "editions": {
+    "skillhub": {
+      "_comment": "腾讯 SkillHub 服务端按扩展名白名单校验，.example 被拒（2026-10 实测：不允许的文件类型 assets/env.example）→ 包内改名，内容不变。",
+      "rename": {
+        "assets/env.example": "assets/env.example.txt"
+      }
+    }
+  }
 }
