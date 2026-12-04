@@ -6,6 +6,10 @@
 
 一个支持多种 OCR 引擎的 PDF / 图片文字提取技能，可从影印版 PDF 与 JPG、PNG 等图片中提取中英文文字（云端优先，默认硅基流动）。
 
+## 作者
+
+周永三 · <izhouyongsan@agent.qq.com> · https://zhouyongsan.cn
+
 ## 功能特性
 
 - ✅ 支持影印版 PDF 文件的文字提取

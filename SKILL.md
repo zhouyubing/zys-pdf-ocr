@@ -10,6 +10,8 @@ display_name_en: PDF OCR Tool
 summary: 多引擎OCR技能：从影印版PDF与图片中提取文字，默认硅基流动 PaddleOCR-VL-1.5，可选讯飞星辰 PaddleOCR-VL-1.6（免费额度、长图更快）、OXR 文档解析（免鉴权、输出 markdown 结构）与 RapidOCR 本地引擎。
 version: 1.3.1
 author: 周永三
+author_email: izhouyongsan@agent.qq.com
+author_url: https://zhouyongsan.cn
 category: productivity
 license: MIT
 tags: [ocr, pdf, image, text-extraction, chinese, english, siliconflow, xfyun, oxr, document-parsing, rapidocr, local-ocr]
