@@ -14,6 +14,7 @@ author_email: izhouyongsan@agent.qq.com
 author_url: https://zhouyongsan.cn
 category: productivity
 license: MIT
+visibility: open            # 开源许可：公开仓库，MIT 分发
 tags: [ocr, pdf, image, text-extraction, chinese, english, siliconflow, xfyun, oxr, document-parsing, rapidocr, local-ocr]
 examples_zh:
   - 帮我把这个扫描版 PDF 识别成文字
