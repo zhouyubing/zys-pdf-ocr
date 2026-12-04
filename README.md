@@ -47,7 +47,7 @@ pip install rapidocr_onnxruntime
 > **配置分三层，优先级从高到低：环境变量（含 `.env`）→ `config.yaml` → 内置默认值。**
 > 所有读取经 `scripts/profile.py` 单一入口；不创建 `config.yaml` 也能正常使用，存量 `.env` 用法完全不变。
 
-### 用户配置（config.yaml，可选）
+### 用户配置 config.yaml（推荐）
 
 需要把配置与技能目录分离时（换机不丢、密钥不进包、按账号调参），写入：
 
@@ -82,7 +82,10 @@ python scripts/profile.py init --from-env  # 由现有 .env 生成（默认 dry-
 ⚠️ 迁移到 `config.yaml` 后**请移走 `.env`**：环境变量优先级更高，留着会让同名键静默失效；
 `profile.py check` 会逐项列出双源冲突。
 
-### 环境变量配置
+### 环境变量 / .env（兼容层，可选）
+
+> 为存量用户保留，优先级**高于** `config.yaml`。`assets/env.example` 是这一层的**兼容模板**，
+> 仅在需要以环境变量方式配置时才复制为 `.env`；新配置请优先用上一节的 `config.yaml`。
 
 1. 复制 `assets/env.example` 为技能根目录下的 `.env`（未配置密钥时调用将直接失败，并返回包含注册链接的配置指引；也可在会话中直接把 API 密钥发给助手代配）
 2. `.env` 已列在 `.gitignore` 中，不会被提交；**请勿把含真实密钥的 `.env` 提交到任何仓库**
@@ -393,6 +396,9 @@ python scripts/profile.py set output.extract_pairs true
 
 ## 版本记录
 
+- **v1.3.2**：加入版本更新管理——内置 `scripts/check_update.py`（只读、5 秒超时、静默失败、缓存 24 小时，
+  按安装来源提示市场更新或 GitHub 更新），配套站点版本清单 `skills/zys-pdf-ocr/latest.json`；
+  文档按「L1 配置优先、`.env` 仅兼容」重排，`env.example` 明确为兼容模板
 - **v1.3.1**：OXR 通道新增自动均衡分块（超限自动切、字节兜底）、逐页锚点（`## 第 N 页`）、
   跨页合并按需补页、表格「标签:值」可选抽取；`profile.py check` 增加解释器自检（打印当前解释器、
   site-packages 与精确修复命令）；修复 OXR 仅返回 markdown 时输出为空的问题

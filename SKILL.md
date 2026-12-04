@@ -8,7 +8,7 @@ display_name: PDF OCR助手
 displayName: PDF OCR助手
 display_name_en: PDF OCR Tool
 summary: 多引擎OCR技能：从影印版PDF与图片中提取文字，默认硅基流动 PaddleOCR-VL-1.5，可选讯飞星辰 PaddleOCR-VL-1.6（免费额度、长图更快）、OXR 文档解析（免鉴权、输出 markdown 结构）与 RapidOCR 本地引擎。
-version: 1.3.1
+version: 1.3.2
 author: 周永三
 author_email: izhouyongsan@agent.qq.com
 author_url: https://zhouyongsan.cn
@@ -64,49 +64,19 @@ pip install pymupdf pillow requests python-dotenv
 pip install rapidocr_onnxruntime
 ```
 
-## 环境变量配置
+## 版本与更新
 
-> **配置分三层，优先级从高到低：环境变量（含 `.env`）→ `config.yaml` → 内置默认值。**
-> 所有读取都经 `scripts/profile.py` 单一入口；**`.env` 用法完全保留**，不配置 `config.yaml` 也能正常使用。
-> 需要持久化配置（换机不丢、密钥不随技能目录走）时，见下方「用户配置」。
+技能内置 `scripts/check_update.py`：**只读、5 秒超时、失败静默、结果缓存 24 小时**，不改动任何技能文件。
 
-1. 复制 `assets/env.example` 为技能根目录下的 `.env`（未配置密钥时调用将直接失败，并返回包含注册链接的配置指引；也可在会话中直接把 API 密钥发给助手代配）
-   - 注：SkillHub 包内该模板文件名为 `assets/env.example.txt`（平台扩展名白名单限制，内容相同）
-2. 根据需要配置以下选项：
+- 手动检查：`python scripts/check_update.py`；加 `--json` 输出结构化结果（含 `source`）
+- 按安装来源分别提示：平台安装 → 引导「去市场更新」；GitHub 安装 → 提示「说『更新这个技能』」；本机自建 → 不提示
+- 版本源（按序）：GitHub Releases/tags（公开仓库）→ 站点 `https://skills.zhouyongsan.cn/skills/zys-pdf-ocr/latest.json`；
+  可用 `SKILL_UPDATE_ENDPOINT` 覆盖端点
+- **只做发现与提示**：实际替换走 `zys-skill-installer` 的 `check` / `update`
 
-```env
-# OCR引擎选择
-# - "siliconflow": 硅基流动 PaddleOCR-VL-1.5（默认，需要API密钥）
-# - "xfyun": 讯飞星辰 MaaS PaddleOCR-VL-1.6（需要 MaaS 密钥，免费额度）
-# - "oxr": OXR 文档解析（SoMark 开源模型 Free API，免鉴权）
-# - "rapid": RapidOCR 本地引擎（需手动安装依赖）
-OCR_ENGINE=siliconflow
+## 配置：用户级 config.yaml（推荐）
 
-# 如果使用硅基流动API引擎，需要配置以下选项：
-SILICON_FLOW_API_KEY=your_api_key_here
-SILICON_FLOW_OCR_MODEL=PaddlePaddle/PaddleOCR-VL-1.5
-
-# 如果使用讯飞星辰 MaaS 引擎，需要配置以下选项：
-XFYUN_MAAS_API_KEY=your_xfyun_maas_key_here
-XFYUN_OCR_MODEL=xoppaddleocrv16
-XFYUN_MAAS_BASE_URL=https://maas-api.cn-huabei-1.xf-yun.com/v2/chat/completions
-
-# 如果使用 OXR 引擎（免鉴权，api_key 填任意值）：
-OXR_API_KEY=dummy
-OXR_BASE_URL=https://free-oxr.somark.cn/api/v1
-OXR_MAX_FILE_MB=10
-OXR_MAX_PAGES=20
-
-# 可选：云端请求调优（默认值如下，一般无需修改）
-SILICON_FLOW_TIMEOUT=300
-SILICON_FLOW_MAX_ATTEMPTS=3
-XFYUN_TIMEOUT=300
-XFYUN_MAX_ATTEMPTS=3
-OXR_TIMEOUT=300
-OXR_MAX_ATTEMPTS=3
-```
-
-## 用户配置（config.yaml，可选）
+> **推荐路径**：配置与技能目录分离、换机不丢、密钥不进包。日常配置只需这一处。
 
 需要把配置与技能目录分离时（换机不丢、密钥不进包、按账号调参），写入 **L1 配置**：
 
@@ -166,6 +136,48 @@ python scripts/profile.py set engine.fallback.xfyun siliconflow   # 允许讯飞
 > 可设 `output.page_anchor: false` 恢复；`page_count`、`engine` 字段不变。
 
 高级：设置 `ZYS_PDF_OCR_L1_DIR` 可把 L1 目录指到别处（便携部署 / 换机迁移 / 自动化测试）。
+
+## 配置：环境变量 / .env（兼容层，可选）
+
+> **兼容层**：为存量用户保留，优先级**高于** `config.yaml`（同名键以环境变量为准）。
+> `assets/env.example` 是这一层的**兼容模板（可选）**——仅当需要以环境变量方式配置时，才复制为 `.env`。
+> **新配置请优先用上一节的 `config.yaml`**，不要把这里当主路径。
+
+1. 复制 `assets/env.example` 为技能根目录下的 `.env`（未配置密钥时调用将直接失败，并返回包含注册链接的配置指引；也可在会话中直接把 API 密钥发给助手代配）
+   - 注：SkillHub 包内该模板文件名为 `assets/env.example.txt`（平台扩展名白名单限制，内容相同）
+2. 根据需要配置以下选项：
+
+```env
+# OCR引擎选择
+# - "siliconflow": 硅基流动 PaddleOCR-VL-1.5（默认，需要API密钥）
+# - "xfyun": 讯飞星辰 MaaS PaddleOCR-VL-1.6（需要 MaaS 密钥，免费额度）
+# - "oxr": OXR 文档解析（SoMark 开源模型 Free API，免鉴权）
+# - "rapid": RapidOCR 本地引擎（需手动安装依赖）
+OCR_ENGINE=siliconflow
+
+# 如果使用硅基流动API引擎，需要配置以下选项：
+SILICON_FLOW_API_KEY=your_api_key_here
+SILICON_FLOW_OCR_MODEL=PaddlePaddle/PaddleOCR-VL-1.5
+
+# 如果使用讯飞星辰 MaaS 引擎，需要配置以下选项：
+XFYUN_MAAS_API_KEY=your_xfyun_maas_key_here
+XFYUN_OCR_MODEL=xoppaddleocrv16
+XFYUN_MAAS_BASE_URL=https://maas-api.cn-huabei-1.xf-yun.com/v2/chat/completions
+
+# 如果使用 OXR 引擎（免鉴权，api_key 填任意值）：
+OXR_API_KEY=dummy
+OXR_BASE_URL=https://free-oxr.somark.cn/api/v1
+OXR_MAX_FILE_MB=10
+OXR_MAX_PAGES=20
+
+# 可选：云端请求调优（默认值如下，一般无需修改）
+SILICON_FLOW_TIMEOUT=300
+SILICON_FLOW_MAX_ATTEMPTS=3
+XFYUN_TIMEOUT=300
+XFYUN_MAX_ATTEMPTS=3
+OXR_TIMEOUT=300
+OXR_MAX_ATTEMPTS=3
+```
 
 ## 快速开始
 
@@ -576,6 +588,15 @@ print(result['text'])
 11. **启动即报「配置非法」**
    - 原因：`config.yaml` 或环境变量取值超出允许范围（如 `overlap=0.6`、`seg_height=100`）
    - 解决：按错误文案改值；`python scripts/profile.py check` 一次列出全部问题
+
+## 变更记录
+
+- **1.3.2**（2026-12-04）：内置版本更新自检（`scripts/check_update.py`，只读/静默/缓存 24h）+ 站点版本清单；
+  文档按「L1 配置优先、`.env` 仅兼容」重排，`env.example` 定位为兼容模板
+- **1.3.1**（2026-12-03）：OXR 自动均衡分块、逐页锚点（`## 第 N 页`）、跨页合并按需补页、表格字段可选抽取；
+  `profile.py check` 增解释器自检
+- **1.3.0**（2026-12-02）：引入用户级配置层与 `profile.py` 统一入口；引擎回退改为按引擎声明；提示词外置
+- **1.2.0**（2026-11-xx）：新增讯飞星辰 MaaS 与 OXR 引擎、长图自动切分与拼接去重
 
 ## 许可证
 
