@@ -45,6 +45,9 @@ Thumbs.db
 .coverage
 htmlcov/
 
+# 运行时数据（与 edition.json 的 runtime 一致，二者互为防线）
+pdf_images/
+
 # Temporary files
 *.tmp
 *.bak
