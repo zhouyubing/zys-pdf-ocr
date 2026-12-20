@@ -38,9 +38,10 @@ from config_defaults import (  # noqa: E402
 )
 
 SKILL_DIR = Path(__file__).resolve().parent.parent
-SLUG = SKILL_DIR.name
-# L1 数据目录：默认 ~/.workbuddy/skill-data/<slug>/；
-# 可用 ZYS_PDF_OCR_L1_DIR 覆盖（换机迁移、便携部署与自动化测试用）
+# 固定 L1 目录名：不随安装目录名变化（宿主改名/带版本号安装时配置不丢）
+SLUG = "zys-pdf-ocr"
+# L1 数据目录：默认 ~/.workbuddy/skill-data/zys-pdf-ocr/（WorkBuddy 平台路径）；
+# 可用 ZYS_PDF_OCR_L1_DIR 覆盖（换机迁移、便携部署、非 WorkBuddy 宿主与自动化测试用）
 L1_DIR = Path(os.environ.get("ZYS_PDF_OCR_L1_DIR")
               or (Path(os.path.expanduser("~")) / ".workbuddy" / "skill-data" / SLUG))
 L1_FILE = L1_DIR / "config.yaml"
@@ -191,13 +192,13 @@ def _validate_value(key, value):
             return "必须是 ≥1 的整数"
     if key == "engine.default":
         if not isinstance(value, str) or _norm_engine(value) not in \
-                ("siliconflow", "xfyun", "oxr", "rapid"):
-            return "必须为 siliconflow / xfyun / oxr / rapid（含中文别名）"
+                ("oxr", "siliconflow", "xfyun", "rapid"):
+            return "必须为 oxr / siliconflow / xfyun / rapid（含中文别名）"
     if key.startswith("engine.fallback."):
         if not isinstance(value, list) or any(
-                _norm_engine(x) not in ("siliconflow", "xfyun", "oxr", "rapid")
+                _norm_engine(x) not in ("oxr", "siliconflow", "xfyun", "rapid")
                 for x in value):
-            return "必须是引擎 id 列表，如 [siliconflow]；留空 [] 表示不回退"
+            return "必须是引擎 id 列表，如 [oxr]；留空 [] 表示不回退"
         if key.split(".")[-1] in [_norm_engine(x) for x in value]:
             return "回退目标不能是该引擎自身"
     return None
@@ -312,8 +313,8 @@ class Config:
     def engine_chain(self, primary):
         """主引擎 + **该引擎专属**回退链（去重、去掉主引擎自身）
 
-        回退按引擎声明：engine.fallback.<engine>。默认只有 rapid → siliconflow；
-        云端引擎默认为空链，即初始化失败直接报错——不静默换引擎。
+        回退按引擎声明：engine.fallback.<engine>。默认只有 rapid → oxr（默认引擎）；
+        云端/默认引擎默认为空链，即初始化失败直接报错——不静默换引擎。
         """
         eng = _norm_engine(primary)
         chain = [eng]
@@ -512,6 +513,8 @@ def _cmd_check(args):
                 print(f"  ✅ rapid（本地依赖已装）")
             except ImportError:
                 print(f"  ⚠️ rapid（本地依赖未装，按回退链切换）")
+        elif eng == "oxr":
+            print(f"  ✅ oxr（免鉴权，无需密钥；需联网）")
         else:
             has_key = bool(str(cfg.provider(eng).get("api_key", "")).strip())
             print(f"  {'✅' if has_key else '❌'} {eng}（密钥{'已配置' if has_key else '未配置'}）")
@@ -596,12 +599,12 @@ def main(argv=None):
     sub = ap.add_subparsers(dest="cmd", required=True)
 
     p = sub.add_parser("show", help="查看全量配置与生效来源")
-    p.add_argument("--reveal", action="store_true", help="显示密钥明文")
+    p.add_argument("--reveal", action="store_true", help="显示密钥明文（注意屏幕/共享日志泄露风险）")
     p.set_defaults(func=_cmd_show)
 
     p = sub.add_parser("get", help="读取单个配置项")
     p.add_argument("key")
-    p.add_argument("--reveal", action="store_true")
+    p.add_argument("--reveal", action="store_true", help="显示密钥明文（注意屏幕/共享日志泄露风险）")
     p.set_defaults(func=_cmd_get)
 
     p = sub.add_parser("set", help="写入 L1 配置")

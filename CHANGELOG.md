@@ -1,13 +1,39 @@
 # CHANGELOG · PDF OCR 助手（zys-pdf-ocr）
 
-> 版本语义：**major** = CLI 或产物契约不兼容变更；**minor** = 新增引擎／配置层／脚本；**patch** = 缺陷修复与文档校准。
+> 版本语义：**major** = CLI 或产物契约不兼容变更；**minor** = 新增引擎／配置层／脚本／默认行为调整；**patch** = 缺陷修复与文档校准。
 > **补建说明**：本文件于 **2026-12-04** 按 git 提交（`05-Projects/GitHub/zys-pdf-ocr`，公开仓库）、`SKILL.md` 变更记录与工作日志回溯补建。
+
+---
+
+## v1.4.0 · 2026-12-20
+
+**性质**：minor——默认引擎切换为 OXR、安全与配置护栏收口、文档与代码口径统一。
+
+### 变更
+
+- **默认引擎改为 OXR**（免鉴权、无需密钥与额外依赖，仅需联网即可开工）；`engine.fallback.rapid` 由 `siliconflow` 改为 `oxr`；四引擎文案/代码顺序统一为：OXR → 硅基流动 PaddleOCR-VL-1.5 → 讯飞星辰 MaaS PaddleOCR-VL-1.6 → RapidOCR。
+- **隐私提示**：SKILL.md / README / env.example 增加云端引擎外发提示（OXR / 硅基流动 / 讯飞星辰会把文档/图像上传第三方大模型；敏感资料先脱敏或改用 RapidOCR）。
+- **安全与配置护栏**：
+  - 运行时**不再自动 `pip install`**；缺依赖时抛出带 `pip install -r requirements.txt` 的提示；
+  - 非法配置**启动即阻断**（`PDFOCRProcessor.__init__` 调用 `CFG.raise_if_invalid()`，与文档一致）；
+  - 密钥配置引导改走 L1（`profile.py set`）并移除「把密钥发给助手」文案；`--reveal` 增加风险提示；
+  - L1 目录名固定为 `zys-pdf-ocr`（不随安装目录名变化）；`check_update.py` 支持 `SKILL_UPDATE_CACHE_DIR`。
+- **更新检查中性默认**：移除硬编码的作者站点域名（`DEFAULT_ENDPOINT = ""`）；GitHub 渠道优先走 GitHub，其余渠道仅在 `SKILL_UPDATE_ENDPOINT` 显式指定时联网检查站点清单。
+- **返回契约**：新增 `ok`（bool）与 `errors`（list）字段，覆盖 OXR / 云端兼容 / RapidOCR / 长图分段；既有 `text` / `page_count` / `engine` 及失败标记文案保持向后兼容。
+- **安装与文档**：安装章节改为 `pip install -r requirements.txt`（补 `pyyaml` 说明）；CLI 示例路径修正为 `scripts/pdf_ocr_processor.py`；输出格式与失败语义补全；README 版本号与「已知限制」口径校准；SKILL.md 去除大段重复（细节以 README 为准）。
+- **测试与示例**：新增 `scripts/tests/test_offline.py`（17 项离线单测，不调用云端 API）与 `assets/examples/`（`demo.png`、`expected.txt`、可复跑命令）。
+- **费用/邀请披露**：引擎对比费用行与注意事项统一为——OXR：免费（官方自费维护，注意变动）；硅基流动：按 Token 计费（新用户可领16元代金券）；讯飞星辰：0 元调用（平台限时免费，注意变动）；RapidOCR：免费，需本地部署。硅基流动邀请链接补披露说明。
+- **仓库卫生**：安装态 `.gitignore` 补 `pdf_images/`（与仓库一致）；`setup.py` / `scripts/__init__.py` 版本号收敛（`__init__` 从 SKILL.md frontmatter 读取）；`edition.json` 注释更新为 L1 优先；去除 `LICENSE` / `LICENSE.txt` 双份并存（保留根 `LICENSE`，旧 `.txt` 已归档回收）；修正 CHANGELOG v1.3.2 的版本语义标注并清理与本技能无关的条目。
+
+### 发布
+
+- 版本号 `1.4.0`；GitHub 同步、提交与 tag 待确认后执行。
 
 ---
 
 ## v1.3.2 · 2026-12-04
 
-**性质**：minor——更新管理 + 文档重排。
+**性质**：patch——更新管理 + 文档重排。
 
 ### 变更
 
@@ -55,7 +81,7 @@
 
 **性质**：minor——接入 OXR 文档解析引擎（第三家），成为四引擎技能。
 
-- 新增 OXR（腾讯云文档解析）通道：Free API 限制 ≤20 页 / ≤10MB，需分块；实测 63 页保单 4 块、合计 143.6 秒、0 失败页。
+- 新增 OXR（SoMark 文档解析）通道：Free API 限制 ≤20 页 / ≤10MB，需分块；实测 63 页保单 4 块、合计 143.6 秒、0 失败页。
 - 长图自动切分：`OCR_SEG_HEIGHT` 可调，并发按引擎自适应（讯飞星辰 4 / 硅基流动 2，`OCR_SEG_CONCURRENCY` 覆盖）。
 - 仓库同步：`7058c34` 起补齐 1.2.0 全部改动（此前仓库 HEAD 停在 1.0.0，落后两个次版本）。
 
@@ -88,11 +114,14 @@
 - **2026-12-04**：README 补作者信息段（`942477d`）。
 - **2026-12-04**：frontmatter 增 `visibility: open`（`license: MIT` 不变）——开源许可 + 公开仓库，改为**显式声明**（此前依赖 `build_versions.py` 的「无字段→按 open」隐式推断）。不升版本号。
 - **2026-12-04**：补建本 CHANGELOG。
+- **2026-12-20**：发布前审查与 PRD 补齐（`03-想法与记录/zys-pdf-ocr-发布前审查报告-20261220.md`、`zys-pdf-ocr-PRD-v1.0-20261220.md`）。
 
 ---
 
 ## 已知限制与待办
 
 - 硅基流动通道：页级退化（大面积留白 + 少量文字、密集小字表格）易触发重复幻觉，5xx 不重试（仅超时／连接错误退避）——见 2026-12-03 两份真实验收报告。
-- 仓库 About 描述仍写「双引擎」，与四引擎现状不符，待授权后修改。
-- `paths.dest_root` 须为绝对路径；`release.py` 推送失败时不补打 tag（已记录，待改）。
+- 硅基流动 / 讯飞星辰通道对同一页为「整图一次请求」，超长页面仍依赖长图切分阈值。
+- 仓库 About 描述仍写「双引擎」，待发布后在 GitHub 线上修改为四引擎（需人工/授权操作）。
+- WorkBuddy 开放平台 / SkillHub 线上在架版本仍为 1.0.0；本版构建渠道包并上架需另行确认。
+- Python 3.8–3.12 兼容性待 CI（GitHub Actions matrix）或本地 `uv` 实测确认。

@@ -3,45 +3,31 @@
 """L0 内置默认值（随包分发，只读）
 
 纪律：
-1. 本文件的每个值都必须与改造前代码里的字面量**逐字节等价**——改造只搬家，不改值；
+1. 新增/调整默认值时同步更新本文件注释与 profile.py 的校验表；
 2. 这里只放默认值，不放读取逻辑；读取一律经 profile.py；
-3. 新增配置项时同步更新 profile.py 的校验表与本文件的注释。
+3. 引擎顺序固定为：OXR（默认）→ 硅基流动 → 讯飞星辰 → RapidOCR。
 """
 
 DEFAULTS = {
     # ---------- 引擎路由 ----------
     "engine": {
-        # 默认引擎；None 表示沿用环境变量 OCR_ENGINE 的回退值 "siliconflow"
-        "default": "siliconflow",
+        # 默认引擎：OXR（免鉴权、无需密钥/额外依赖，仅需联网即可开工）
+        "default": "oxr",
         # 按引擎声明回退目标：仅当**该引擎**初始化失败时才会用到。
-        # 默认只保留改造前的唯一行为：rapid（本地依赖缺失）→ siliconflow。
+        # 默认只保留 rapid（本地依赖缺失）→ oxr（默认引擎，无需配置即可接管）。
         # 云端引擎默认不回退——密钥/端点配错必须立刻报错，
         # 否则会出现「请求 xfyun、实际跑 siliconflow」而验收结论失真的问题。
         "fallback": {
-            "rapid": ["siliconflow"],
+            "oxr": [],
             "siliconflow": [],
             "xfyun": [],
-            "oxr": [],
+            "rapid": ["oxr"],
         },
     },
 
     # ---------- 服务商 ----------
     "providers": {
-        "siliconflow": {
-            "api_key": "",
-            "model": "PaddlePaddle/PaddleOCR-VL-1.5",
-            # 改造前硬编码在 SiliconFlowOCREngine.__init__ 内，本轮首次暴露
-            "base_url": "https://api.siliconflow.cn/v1/chat/completions",
-            "timeout": 300,
-            "max_attempts": 3,
-        },
-        "xfyun": {
-            "api_key": "",
-            "model": "xoppaddleocrv16",
-            "base_url": "https://maas-api.cn-huabei-1.xf-yun.com/v2/chat/completions",
-            "timeout": 300,
-            "max_attempts": 3,
-        },
+        # OXR（默认引擎）：免鉴权（api_key 占位 dummy 即可），Free API 由官方自费维护，注意变动
         "oxr": {
             "api_key": "dummy",
             "base_url": "https://free-oxr.somark.cn/api/v1",
@@ -56,6 +42,21 @@ DEFAULTS = {
             "split_pages": 20,
             # 跨页合并页按需补：某块首页 merge_content_from_pre_page=true 时回退 1 页重取
             "merge_overlap": True,
+        },
+        "siliconflow": {
+            "api_key": "",
+            "model": "PaddlePaddle/PaddleOCR-VL-1.5",
+            # 改造前硬编码在 SiliconFlowOCREngine.__init__ 内，v1.3.0 首次暴露
+            "base_url": "https://api.siliconflow.cn/v1/chat/completions",
+            "timeout": 300,
+            "max_attempts": 3,
+        },
+        "xfyun": {
+            "api_key": "",
+            "model": "xoppaddleocrv16",
+            "base_url": "https://maas-api.cn-huabei-1.xf-yun.com/v2/chat/completions",
+            "timeout": 300,
+            "max_attempts": 3,
         },
     },
 
@@ -77,9 +78,9 @@ DEFAULTS = {
         "first_seg_ratio": 0.6,
         # 按引擎的默认并发段数
         "concurrency": {
+            "oxr": 1,
             "siliconflow": 2,
             "xfyun": 4,
-            "oxr": 1,
             "rapid": 1,
         },
     },
@@ -103,16 +104,22 @@ DEFAULTS = {
 
 # 引擎别名 → 规范 id（与 PDFOCRProcessor.ENGINE_ALIASES 保持一致，属对外口令契约，不做配置化）
 ENGINE_ALIASES = {
+    "oxr": "oxr", "somark": "oxr", "文档解析": "oxr", "oxr解析": "oxr",
     "siliconflow": "siliconflow", "sf": "siliconflow", "硅基流动": "siliconflow",
     "xfyun": "xfyun", "xf": "xfyun", "xingchen": "xfyun",
     "讯飞星辰": "xfyun", "讯飞": "xfyun",
-    "oxr": "oxr", "somark": "oxr", "文档解析": "oxr", "oxr解析": "oxr",
     "rapid": "rapid", "local": "rapid", "本地": "rapid",
 }
 
 # 环境变量 → 点分键（兼容层：存量 .env 一字不改仍然生效，且优先级高于 L1）
 ENV_MAP = {
     "OCR_ENGINE": "engine.default",
+    "OXR_API_KEY": "providers.oxr.api_key",
+    "OXR_BASE_URL": "providers.oxr.base_url",
+    "OXR_MAX_FILE_MB": "providers.oxr.max_file_mb",
+    "OXR_MAX_PAGES": "providers.oxr.max_pages",
+    "OXR_TIMEOUT": "providers.oxr.timeout",
+    "OXR_MAX_ATTEMPTS": "providers.oxr.max_attempts",
     "SILICON_FLOW_API_KEY": "providers.siliconflow.api_key",
     "SILICON_FLOW_OCR_MODEL": "providers.siliconflow.model",
     "SILICON_FLOW_TIMEOUT": "providers.siliconflow.timeout",
@@ -122,12 +129,6 @@ ENV_MAP = {
     "XFYUN_MAAS_BASE_URL": "providers.xfyun.base_url",
     "XFYUN_TIMEOUT": "providers.xfyun.timeout",
     "XFYUN_MAX_ATTEMPTS": "providers.xfyun.max_attempts",
-    "OXR_API_KEY": "providers.oxr.api_key",
-    "OXR_BASE_URL": "providers.oxr.base_url",
-    "OXR_MAX_FILE_MB": "providers.oxr.max_file_mb",
-    "OXR_MAX_PAGES": "providers.oxr.max_pages",
-    "OXR_TIMEOUT": "providers.oxr.timeout",
-    "OXR_MAX_ATTEMPTS": "providers.oxr.max_attempts",
     "OCR_LONG_RATIO": "long_image.ratio",
     "OCR_MAX_PIXELS": "long_image.max_pixels",
     "OCR_SEG_HEIGHT": "long_image.seg_height",
@@ -138,7 +139,7 @@ ENV_MAP = {
 
 # 敏感键（show 默认打码；init --from-env 写入 L1 时也不打印明文）
 SECRET_KEYS = {
+    "providers.oxr.api_key",
     "providers.siliconflow.api_key",
     "providers.xfyun.api_key",
-    "providers.oxr.api_key",
 }

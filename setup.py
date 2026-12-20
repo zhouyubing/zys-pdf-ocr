@@ -1,5 +1,5 @@
 """
-PDF OCR Skill Setup
+PDF OCR Skill Setup（遗留打包脚本：正式分发走技能目录 / 渠道 zip，不用于 pip 安装）
 """
 
 from setuptools import setup, find_packages
@@ -12,10 +12,10 @@ with open("requirements.txt", "r", encoding="utf-8") as fh:
 
 setup(
     name="zys-pdf-ocr",
-    version="1.0.0",
+    version="1.4.0",
     author="周永三",
     author_email="",
-    description="PDF OCR助手 - 支持RapidOCR本地引擎和硅基流动大模型的双引擎OCR识别",
+    description="PDF OCR助手 - 四引擎OCR（OXR 默认 / 硅基流动 / 讯飞星辰 / RapidOCR 本地）",
     long_description=long_description,
     long_description_content_type="text/markdown",
     packages=find_packages(),
@@ -29,8 +29,9 @@ setup(
         "Programming Language :: Python :: 3.9",
         "Programming Language :: Python :: 3.10",
         "Programming Language :: Python :: 3.11",
+        "Programming Language :: Python :: 3.12",
     ],
     python_requires=">=3.8",
     install_requires=requirements,
-    keywords="ocr pdf image recognition siliconflow rapidocr local-ocr chinese english",
+    keywords="ocr pdf image recognition oxr siliconflow xfyun rapidocr local-ocr chinese english",
 )

@@ -2,15 +2,17 @@
 # -*- coding: utf-8 -*-
 """
 PDF OCR处理脚本
-支持四种OCR引擎：
-1. 硅基流动 PaddleOCR-VL（云端，默认）
-2. 讯飞星辰 MaaS PaddleOCR-VL（云端，可选）
-3. OXR 文档解析（云端，免鉴权）
+支持四种OCR引擎（默认与推荐顺序）：
+1. OXR 文档解析（云端，默认；免鉴权、无需密钥与额外依赖，仅需联网）
+2. 硅基流动 PaddleOCR-VL-1.5（云端，可选；需 API 密钥）
+3. 讯飞星辰 MaaS PaddleOCR-VL-1.6（云端，可选；需 MaaS 密钥）
 4. RapidOCR（本地，可选；需手动安装依赖）
 
 配置：一律经 scripts/profile.py 读取（优先级：入参 > 环境变量/.env > L1 config.yaml > L0 默认值）。
 本文件内不得出现 os.getenv —— 新增配置项请改 config_defaults.py。
-说明：requests / python-dotenv / PDF、图片基础依赖缺失时会自动安装；本地OCR引擎依赖需手动安装。
+依赖：不自动安装；缺失时抛出带安装命令的提示，请先执行 pip install -r requirements.txt。
+隐私：OXR / 硅基流动 / 讯飞星辰为云端引擎，文档/图像会上传第三方大模型；
+      敏感资料请先脱敏或改用 RapidOCR 本地引擎。
 """
 
 import os
@@ -19,7 +21,6 @@ import sys
 import json
 import time
 import base64
-import subprocess
 from pathlib import Path
 from typing import Dict, Any, List, Optional
 
@@ -29,38 +30,23 @@ import profile  # noqa: E402
 from config_defaults import ENGINE_ALIASES  # noqa: E402
 
 
-def install_dependency(package):
-    """自动安装缺失的依赖"""
-    print(f"正在安装依赖: {package}")
-    try:
-        subprocess.check_call([sys.executable, "-m", "pip", "install", package])
-        print(f"依赖 {package} 安装成功")
-        return True
-    except subprocess.CalledProcessError as e:
-        print(f"依赖 {package} 安装失败: {e}")
-        return False
-
-
 def _require(module_name, pip_name=None):
-    """导入必需依赖；缺失时自动安装后重试
+    """导入必需依赖；缺失时抛出带安装命令的提示（不自动执行 pip 安装）
 
-    requests / python-dotenv 为运行必需依赖，环境缺失时自动补齐，
-    避免用户直接拿到裸 ModuleNotFoundError。
+    安全策略：运行时不联网、不改动用户环境；由使用者自行安装依赖。
     """
     try:
         return __import__(module_name)
     except ImportError:
         pkg = pip_name or module_name
-        if install_dependency(pkg):
-            try:
-                return __import__(module_name)
-            except ImportError:
-                pass
-        raise SystemExit(f"缺少必需依赖 {pkg}，自动安装失败，请手动执行: pip install {pkg}")
+        raise SystemExit(
+            f"缺少必需依赖 {pkg}。请先安装依赖后重试：\n"
+            f"  pip install -r requirements.txt\n"
+            f"  （或单独安装：pip install {pkg}）")
 
 
 requests = _require("requests")
-# 仅用于保持「缺依赖自动安装」的既有行为；实际加载由 profile.load_dotenv_file() 负责
+# 仅用于保持 dotenv 依赖前置检查；实际加载由 profile.load_dotenv_file() 负责
 _require("dotenv", "python-dotenv")
 
 # 配置对象：一次加载，全局复用（优先级与来源见 profile.py 文件头）
@@ -295,7 +281,7 @@ class RapidOCREngine:
         """初始化RapidOCR引擎。
 
         本地引擎策略：不自动安装；未安装时直接抛出异常，
-        由上层自动回退到云端 siliconflow 引擎。
+        由上层按回退链自动回退到默认引擎 OXR。
         """
         try:
             from rapidocr_onnxruntime import RapidOCR
@@ -416,25 +402,24 @@ class OpenAICompatOCREngine:
 
 
 class SiliconFlowOCREngine(OpenAICompatOCREngine):
-    """硅基流动 API OCR 引擎（默认引擎，模型 PaddleOCR-VL-1.5）"""
+    """硅基流动 API OCR 引擎（PaddleOCR-VL-1.5，需 API 密钥）"""
 
     def __init__(self, api_key: str = "", model: str = ""):
         conf = CFG.provider("siliconflow")
         key = api_key or conf.get("api_key", "")
         if not key:
             raise Exception(
-                "未检测到 SILICON_FLOW_API_KEY（硅基流动 API 密钥）——本技能默认使用云端引擎，需先完成密钥配置。\n"
+                "未检测到 SILICON_FLOW_API_KEY（硅基流动 API 密钥）。\n"
                 "\n"
-                "① 推荐方案：使用硅基流动平台的免费 OCR 模型 PaddleOCR-VL-1.5。"
-                "请先前往官网注册账号并创建 API 密钥：https://cloud.siliconflow.cn/i/xheBSplQ\n"
+                "如需使用硅基流动引擎（PaddleOCR-VL-1.5，按 Token 计费），请先配置 API 密钥：\n"
+                "  ① 推荐：写入用户级配置（L1）：python scripts/profile.py set providers.siliconflow.api_key <你的密钥>\n"
+                "  ② 兼容：复制 assets/env.example（部分平台包内为 env.example.txt）为技能根目录 .env，"
+                "填入 SILICON_FLOW_API_KEY。\n"
+                "注册入口：https://cloud.siliconflow.cn/i/xheBSplQ"
+                "（通过作者邀请链接注册硅基流动账号，可获得 16 元平台代金券用于 Token 消耗）\n"
                 "\n"
-                "② 配置方式（二选一）：\n"
-                "   · 自行配置：复制技能目录下 assets/env.example（部分平台包内为 "
-                "env.example.txt）为根目录 .env，填入 API 密钥即可正常使用；\n"
-                "   · 托管配置：直接在会话中把 API 密钥发给助手，由助手代为写入 .env。\n"
-                "\n"
-                "③ 备选方案：本技能同时支持 RapidOCR 本地引擎（完全离线、免费，但对电脑配置要求较高）。"
-                "本地引擎依赖未安装；如需启用，可在会话中发送指令由助手代为安装，或手动执行: pip install rapidocr_onnxruntime。\n"
+                "③ 不想配置密钥：默认引擎 OXR 免鉴权即可开工（OCR_ENGINE=oxr），"
+                "或使用 RapidOCR 本地引擎（需手动安装：pip install rapidocr_onnxruntime）。\n"
                 "\n"
                 "配置完成后，重新发起识别即可。"
             )
@@ -448,7 +433,7 @@ class SiliconFlowOCREngine(OpenAICompatOCREngine):
 
 
 class XfyunMaaSOCREngine(OpenAICompatOCREngine):
-    """讯飞星辰 MaaS OCR 引擎（PaddleOCR-VL-1.6，免费额度）
+    """讯飞星辰 MaaS OCR 引擎（PaddleOCR-VL-1.6，0 元调用 / 平台限时免费，注意变动）
 
     平台默认并发 20、TPM 100 万，适合长图分段并发识别。
     """
@@ -460,11 +445,12 @@ class XfyunMaaSOCREngine(OpenAICompatOCREngine):
             raise Exception(
                 "未检测到 XFYUN_MAAS_API_KEY（讯飞星辰 MaaS 密钥）。\n"
                 "\n"
-                "配置方式：在技能根目录 .env 中设置 XFYUN_MAAS_API_KEY=你的密钥"
-                "（模板见 assets/env.example，部分平台包内为 env.example.txt）；"
-                "也可在会话中把密钥发给助手代配。\n"
+                "配置方式（二选一）：\n"
+                "  · 推荐：python scripts/profile.py set providers.xfyun.api_key <你的密钥>\n"
+                "  · 兼容：在技能根目录 .env 中设置 XFYUN_MAAS_API_KEY=你的密钥"
+                "（模板见 assets/env.example，部分平台包内为 env.example.txt）。\n"
                 "\n"
-                "如暂无密钥，可改用默认的硅基流动引擎（OCR_ENGINE=siliconflow）。"
+                "如暂无密钥，可改用默认引擎 OXR（无需密钥，OCR_ENGINE=oxr）。"
             )
         super().__init__(
             api_key=key,
@@ -476,10 +462,11 @@ class XfyunMaaSOCREngine(OpenAICompatOCREngine):
 
 
 class OxrOCREngine:
-    """OXR（SoMark 开源文档解析模型）云端引擎
+    """OXR（SoMark 开源文档解析模型）云端引擎 —— 默认引擎
 
     Free API：https://free-oxr.somark.cn/api/v1
     - 免鉴权：`api_key` 字段必须存在但不校验，可填任意值（默认 dummy）
+    - 无需密钥与额外依赖，仅需联网；Free API 由官方自费维护，注意变动
     - 限制：单文件 ≤10MB、单次 ≤20 页；请求排队处理，稳定性不作保证
     - 接口为「上传文件 → 返回 markdown/json」的解析式接口（非 OpenAI Chat 兼容），
       故单独实现；`recognize()` 与其它云端引擎保持同签名，便于长图分段复用
@@ -623,13 +610,14 @@ class PDFOCRProcessor:
 
         Args:
             engine: OCR引擎类型，可选值（支持中英文别名）：
-                - "siliconflow" / "硅基流动"：硅基流动 PaddleOCR-VL-1.5（默认，需 API 密钥）
-                - "xfyun" / "讯飞星辰"：讯飞星辰 MaaS PaddleOCR-VL-1.6（需 MaaS 密钥，免费额度）
-                - "oxr" / "文档解析"：OXR 开源文档解析模型（Free API 免鉴权，≤10MB/≤20 页）
+                - "oxr" / "文档解析"：OXR 开源文档解析模型（默认；Free API 免鉴权，≤10MB/≤20 页）
+                - "siliconflow" / "硅基流动"：硅基流动 PaddleOCR-VL-1.5（需 API 密钥，按 Token 计费）
+                - "xfyun" / "讯飞星辰"：讯飞星辰 MaaS PaddleOCR-VL-1.6（需 MaaS 密钥，0 元调用/限时免费）
                 - "rapid" / "本地"：RapidOCR 本地引擎（需手动安装依赖）
-                - None: 从配置层读取 engine.default（环境变量 OCR_ENGINE 优先），默认为 "siliconflow"
+                - None: 从配置层读取 engine.default（环境变量 OCR_ENGINE 优先），默认为 "oxr"
         """
-        raw = (engine or CFG.get("engine.default", "siliconflow")).strip()
+        CFG.raise_if_invalid()
+        raw = (engine or CFG.get("engine.default", "oxr")).strip()
         key = raw.lower() if raw.isascii() else raw
         self.engine_type = self.ENGINE_ALIASES.get(key, key)
         self.rapid_engine: Optional[RapidOCREngine] = None
@@ -642,24 +630,24 @@ class PDFOCRProcessor:
     def _init_engine(self):
         """按 engine.fallback 回退链初始化；链耗尽则抛出最后一个异常
 
-        默认链（与改造前硬编码行为等价）：rapid 初始化失败 → siliconflow。
+        默认链：rapid 初始化失败 → oxr（默认引擎，免鉴权可接管）。
         主引擎为云端且自身失败时，若链中没有后续项，异常原样抛出——不静默降级。
         """
         chain = CFG.engine_chain(self.engine_type)
         for idx, eng in enumerate(chain):
             try:
-                if eng == "rapid":
-                    self.rapid_engine = RapidOCREngine()
+                if eng == "oxr":
+                    self.cloud_engine = OxrOCREngine()
                 elif eng == "siliconflow":
                     self.cloud_engine = SiliconFlowOCREngine()
                 elif eng == "xfyun":
                     self.cloud_engine = XfyunMaaSOCREngine()
-                elif eng == "oxr":
-                    self.cloud_engine = OxrOCREngine()
+                elif eng == "rapid":
+                    self.rapid_engine = RapidOCREngine()
                 else:
                     raise ValueError(
                         f"不支持的OCR引擎类型: {eng}"
-                        f"（可选：siliconflow / xfyun / oxr / rapid）")
+                        f"（可选：oxr / siliconflow / xfyun / rapid）")
                 self.engine_type = eng
                 return
             except Exception as e:
@@ -668,7 +656,7 @@ class PDFOCRProcessor:
                     raise
                 if eng == "rapid":
                     print(f"RapidOCR初始化失败: {e}")
-                    print("将回退到默认的硅基流动云端引擎..." if nxt == "siliconflow"
+                    print("将回退到默认的 OXR 云端引擎..." if nxt == "oxr"
                           else f"将回退到 {nxt} 引擎...")
                 else:
                     print(f"{eng} 引擎初始化失败: {e}")
@@ -677,11 +665,11 @@ class PDFOCRProcessor:
     def pdf_to_images(self, pdf_path: str, output_dir: Optional[str] = None) -> List[str]:
         """
         将PDF转换为图片列表
-        
+
         Args:
             pdf_path: PDF文件路径
             output_dir: 图片输出目录，如果为None则返回base64编码列表
-        
+
         Returns:
             如果output_dir为None，返回base64编码列表；否则返回图片文件路径列表
         """
@@ -689,78 +677,31 @@ class PDFOCRProcessor:
             import fitz  # PyMuPDF
             from PIL import Image
             import io
-            
+        except ImportError as e:
+            raise Exception(
+                f"缺少 PDF 处理依赖（{e.name}）。请先安装依赖：pip install -r requirements.txt"
+                f"（或 pip install pymupdf pillow）")
+
+        try:
             doc = fitz.open(pdf_path)
             images = []
-            
+            zoom = 2  # 放大倍数
+            mat = fitz.Matrix(zoom, zoom)
             for page_num in range(len(doc)):
-                page = doc[page_num]
-                
                 # 将PDF页面转换为图片
-                zoom = 2  # 放大倍数
-                mat = fitz.Matrix(zoom, zoom)
-                pix = page.get_pixmap(matrix=mat)
-                
-                # 转换为PIL Image
+                pix = doc[page_num].get_pixmap(matrix=mat)
                 img = Image.frombytes("RGB", [pix.width, pix.height], pix.samples)
-                
                 if output_dir:
-                    # 保存到文件
                     os.makedirs(output_dir, exist_ok=True)
                     img_path = os.path.join(output_dir, f"page_{page_num + 1}.png")
                     img.save(img_path, "PNG")
                     images.append(img_path)
                 else:
-                    # 转换为base64
                     buffered = io.BytesIO()
                     img.save(buffered, format="PNG")
-                    img_base64 = base64.b64encode(buffered.getvalue()).decode()
-                    images.append(img_base64)
-            
+                    images.append(base64.b64encode(buffered.getvalue()).decode())
             doc.close()
             return images
-            
-        except ImportError:
-            print("PDF处理依赖未安装，正在尝试自动安装...")
-            if install_dependency("pymupdf") and install_dependency("pillow"):
-                try:
-                    import fitz  # PyMuPDF
-                    from PIL import Image
-                    import io
-                    
-                    doc = fitz.open(pdf_path)
-                    images = []
-                    
-                    for page_num in range(len(doc)):
-                        page = doc[page_num]
-                        
-                        # 将PDF页面转换为图片
-                        zoom = 2  # 放大倍数
-                        mat = fitz.Matrix(zoom, zoom)
-                        pix = page.get_pixmap(matrix=mat)
-                        
-                        # 转换为PIL Image
-                        img = Image.frombytes("RGB", [pix.width, pix.height], pix.samples)
-                        
-                        if output_dir:
-                            # 保存到文件
-                            os.makedirs(output_dir, exist_ok=True)
-                            img_path = os.path.join(output_dir, f"page_{page_num + 1}.png")
-                            img.save(img_path, "PNG")
-                            images.append(img_path)
-                        else:
-                            # 转换为base64
-                            buffered = io.BytesIO()
-                            img.save(buffered, format="PNG")
-                            img_base64 = base64.b64encode(buffered.getvalue()).decode()
-                            images.append(img_base64)
-                    
-                    doc.close()
-                    return images
-                except ImportError:
-                    raise Exception("PDF处理依赖安装失败，请手动安装: pip install pymupdf pillow")
-            else:
-                raise Exception("PDF处理依赖安装失败，请手动安装: pip install pymupdf pillow")
         except Exception as e:
             raise Exception(f"PDF转图片失败: {str(e)}")
     
@@ -785,10 +726,12 @@ class PDFOCRProcessor:
         
         Args:
             pdf_path: PDF文件路径
-            save_images: 是否保存中间图片文件（RapidOCR模式下）
+            save_images: 是否保存中间图片文件（仅 RapidOCR 路径生效；
+                为 True 时图片保存在 PDF 所在目录下的 `pdf_images/` 子目录）
         
         Returns:
-            包含text和page_count的字典
+            包含 text / page_count / engine / ok / errors 的字典
+            （OXR 另含 page_chars / chunks / failed_pages；RapidOCR 保存图片时含 images_dir）
         """
         result = {
             "text": "",
@@ -821,13 +764,18 @@ class PDFOCRProcessor:
         """
         import tempfile
         import shutil
-        import fitz
+        try:
+            import fitz
+        except ImportError:
+            raise Exception(
+                "缺少 PDF 处理依赖 pymupdf。请先安装依赖：pip install -r requirements.txt"
+                "（或 pip install pymupdf）")
 
         doc = fitz.open(pdf_path)
         total = doc.page_count
         doc.close()
         if total <= 0:
-            return {"text": "", "page_count": 0, "engine": "oxr"}
+            return {"text": "", "page_count": 0, "engine": "oxr", "ok": True, "errors": []}
 
         max_pages = int(CFG.get("providers.oxr.split_pages", 20)) or 20
         max_mb = float(getattr(self.cloud_engine, "max_file_mb", 10))
@@ -912,6 +860,14 @@ class PDFOCRProcessor:
                 text = "\n\n".join(it["text"].strip() for it in ordered)
 
             failed = [(_head(it).replace("## ", "")) for it in ordered if it["failed"]]
+            errors = []
+            for it in ordered:
+                if not it["failed"]:
+                    continue
+                head = _head(it).replace("## ", "")
+                m = re.search(r"【OCR识别失败[:：]?\s*(.*?)】", it["text"])
+                detail = m.group(1).strip() if m else "识别失败"
+                errors.append(f"{head}: {detail}")
             return {
                 "text": text,
                 "page_count": total,
@@ -920,6 +876,8 @@ class PDFOCRProcessor:
                                if it["page"] is not None],
                 "chunks": chunks_info,
                 "failed_pages": failed,
+                "ok": not failed,
+                "errors": errors,
             }
         finally:
             shutil.rmtree(tmpdir, ignore_errors=True)
@@ -992,7 +950,9 @@ class PDFOCRProcessor:
                 "text": "\n\n".join(text_parts),
                 "page_count": len(image_paths),
                 "engine": "rapid",
-                "images_dir": temp_dir if save_images else None
+                "images_dir": temp_dir if save_images else None,
+                "ok": True,
+                "errors": [],
             }
             
         finally:
@@ -1001,43 +961,55 @@ class PDFOCRProcessor:
                 shutil.rmtree(temp_dir)
     
     def _ocr_with_cloud(self, pdf_path: str) -> Dict[str, Any]:
-        """使用硅基流动API识别PDF"""
+        """使用 OpenAI 兼容云端引擎（硅基流动 / 讯飞星辰）逐页识别 PDF"""
         images = self.pdf_to_images(pdf_path)
         
         text_parts = []
+        errors = []
         for idx, img_base64 in enumerate(images, 1):
             print(f"  [云端OCR] 正在识别第 {idx}/{len(images)} 页 ...")
             page_text = _clean_ocr_text(self.cloud_engine.recognize(img_base64, idx))
+            if "【OCR识别失败" in page_text:
+                errors.append(f"第 {idx} 页: {page_text.strip()}")
             text_parts.append(f"=== 第 {idx} 页 ===\n{page_text}")
         
         return {
             "text": "\n\n".join(text_parts),
             "page_count": len(images),
-            "engine": self.engine_type
+            "engine": self.engine_type,
+            "ok": not errors,
+            "errors": errors,
         }
     
     def ocr_image_file(self, image_path: str) -> Dict[str, Any]:
-        """OCR识别单个图片文件（长图自动切分，短图沿用单次整图识别）"""
+        """OCR识别单个图片文件（长图自动切分，短图沿用单次整图识别）
+
+        返回 text / page_count / engine / ok / errors（长图另含 segment_count /
+        failed_segments）。ok=False 表示存在失败页/段，errors 列出失败明细。
+        """
         result = {
             "text": "",
             "page_count": 1,
-            "engine": self.engine_type
+            "engine": self.engine_type,
+            "ok": True,
+            "errors": [],
         }
         
         try:
             if self.engine_type == "rapid":
-                result["text"] = self.rapid_engine.recognize(image_path)
+                text = self.rapid_engine.recognize(image_path)
+                failed = "【OCR识别失败" in (text or "")
+                result["text"] = text
+                result["ok"] = not failed
+                result["errors"] = [text.strip()] if failed else []
                 return result
             
-            # 图片处理依赖（缺失时尝试自动安装）
+            # 图片处理依赖：不自动安装，缺失时提示安装命令
             try:
                 from PIL import Image
             except ImportError:
-                print("图片处理依赖未安装，正在尝试自动安装...")
-                if install_dependency("pillow"):
-                    from PIL import Image
-                else:
-                    raise Exception("图片处理依赖安装失败，请手动安装: pip install pillow")
+                raise Exception("缺少图片处理依赖 pillow。请先安装依赖："
+                                "pip install -r requirements.txt（或 pip install pillow）")
             
             img = Image.open(image_path)
             img.load()  # 立即完成解码：PIL 惰性解码在多线程切分时存在竞争风险
@@ -1059,8 +1031,12 @@ class PDFOCRProcessor:
             # 常规比例图片：单次整图识别（原行为，不变）
             if not is_long:
                 b64, mime = _encode_image_base64(img)
-                result["text"] = self._postprocess(
+                text = self._postprocess(
                     self.cloud_engine.recognize(b64, 1, mime=mime))
+                result["text"] = text
+                failed = "【OCR识别失败" in text
+                result["ok"] = not failed
+                result["errors"] = [text.strip()] if failed else []
                 return result
             
             # 长图：按高度切分为多段，逐段识别后拼接去重
@@ -1096,6 +1072,11 @@ class PDFOCRProcessor:
             failed = [i + 1 for i, t in enumerate(texts) if "【OCR识别失败" in t]
             result["text"] = _merge_segment_texts(texts)
             result["segment_count"] = total
+            result["ok"] = not failed
+            result["errors"] = [
+                f"第 {i + 1} 段: " + texts[i].strip() for i in range(total)
+                if i + 1 in failed
+            ]
             if failed:
                 result["failed_segments"] = failed
                 result["text"] += ("\n\n【注意：第 "
@@ -1114,10 +1095,10 @@ def process_pdf_ocr(pdf_path: str, engine: Optional[str] = None) -> Dict[str, An
     
     Args:
         pdf_path: PDF文件路径
-        engine: OCR引擎类型，可选 "rapid" 或 "siliconflow"
+        engine: OCR引擎类型，可选 "oxr"（默认）/ "siliconflow" / "xfyun" / "rapid"
     
     Returns:
-        包含text、page_count和engine的字典
+        包含 text、page_count、engine、ok、errors 的字典
     """
     processor = PDFOCRProcessor(engine=engine)
     return processor.ocr_pdf(pdf_path)
@@ -1129,8 +1110,8 @@ if __name__ == "__main__":
         pdf_path = sys.argv[1]
         engine = sys.argv[2] if len(sys.argv) > 2 else None
     else:
-        print("使用方法: python pdf_ocr_processor.py <pdf或图片文件路径> [engine]")
-        print("engine可选值: siliconflow (默认) | xfyun (讯飞星辰) | oxr (OXR文档解析) | rapid (本地)")
+        print("使用方法: python scripts/pdf_ocr_processor.py <pdf或图片文件路径> [engine]")
+        print("engine可选值: oxr (默认，OXR文档解析) | siliconflow (硅基流动) | xfyun (讯飞星辰) | rapid (本地)")
         sys.exit(1)
     
     if not os.path.exists(pdf_path):
@@ -1148,10 +1129,12 @@ if __name__ == "__main__":
         else:
             result = process_pdf_ocr(pdf_path, engine=engine)
         
-        # 识别失败（如 API 401、超时等）时以非零退出码结束，避免误报成功
-        if "【OCR识别失败" in result["text"]:
-            print(f"OCR识别失败（引擎: {result['engine']}），错误详情：")
-            print(result["text"])
+        # 识别失败（含部分页/段失败）时以非零退出码结束，避免误报成功
+        if result.get("ok") is False or "【OCR识别失败" in result.get("text", ""):
+            print(f"OCR识别失败（引擎: {result.get('engine')}），错误详情：")
+            for err in result.get("errors") or []:
+                print(f"  - {err}")
+            print(result.get("text", ""))
             sys.exit(2)
         
         if is_image:

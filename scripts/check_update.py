@@ -6,11 +6,12 @@
 
 设计约束（务必保持）：
   1. 只发起一次 GET，超时 5 秒（可用 SKILL_UPDATE_TIMEOUT 覆盖）；任何失败都静默退出 0，不打断任务；
-  2. 结果缓存 24 小时（`~/.workbuddy/.update-cache/<id>.json`），缓存命中不发请求；
+  2. 结果缓存 24 小时（默认 `~/.workbuddy/.update-cache/<id>.json`，可用 SKILL_UPDATE_CACHE_DIR 覆盖），缓存命中不发请求；
   3. 只读：除缓存外不写任何文件，**绝不修改技能目录**；
   4. 渠道判定优先级：**包内 `channel` 字段（渠道版自声明）** → 平台标记文件（`_skillhub_meta.json` 等）
      → `.skill-origin.json` 的 repo → 都没有则视为本机自建，不提示；
-  5. 端点可被环境变量覆盖（`SKILL_UPDATE_ENDPOINT`），便于付费版/私有部署换源。
+  5. 端点中性默认：不内置任何站点地址；GitHub 渠道优先走 GitHub；其余渠道仅在通过环境变量
+     `SKILL_UPDATE_ENDPOINT` 显式指定清单端点时联网检查，否则跳过（静默）。
 
 用法：
   python scripts/check_update.py           # 正常检查（缓存过期才联网）
@@ -32,8 +33,9 @@ TTL_SECONDS = 24 * 3600
 # 超时默认 5 秒：正式站实测 1.2–1.9s（跨境 + Cloudflare），3 秒余量偏紧
 TIMEOUT = float(os.environ.get("SKILL_UPDATE_TIMEOUT", "5"))
 
-# 端点模板：付费版 / 私有部署改这里，或用环境变量 SKILL_UPDATE_ENDPOINT 覆盖
-DEFAULT_ENDPOINT = "https://skills.zhouyongsan.cn/skills/{id}/latest.json"
+# 端点模板（中性默认：不内置站点地址）。GitHub 渠道优先走 GitHub；
+# 需要站点清单时由环境变量 SKILL_UPDATE_ENDPOINT 显式指定（含 {id} 或完整 .json 地址）。
+DEFAULT_ENDPOINT = ""
 
 # 安装来源痕迹 → 档位键（与 manifest 的 channels 键一致）
 PLATFORM_MARKERS = {
@@ -102,7 +104,9 @@ def vkey(v):
 
 
 def cache_path(sid: str) -> Path:
-    return Path.home() / ".workbuddy" / ".update-cache" / f"{sid}.json"
+    base = (os.environ.get("SKILL_UPDATE_CACHE_DIR") or "").strip()
+    root = Path(base).expanduser() if base else (Path.home() / ".workbuddy" / ".update-cache")
+    return root / f"{sid}.json"
 
 
 def load_cache(sid: str):
@@ -130,8 +134,10 @@ def save_cache(sid: str, payload: dict):
 
 
 def endpoint_for(sid: str) -> str:
-    """端点解析：含 {id} 则格式化；以 .json 结尾视为完整地址；否则当基址拼路径"""
+    """端点解析：未配置返回空串（=不检查站点清单）；含 {id} 则格式化；以 .json 结尾视为完整地址；否则当基址拼路径"""
     tpl = (os.environ.get("SKILL_UPDATE_ENDPOINT") or DEFAULT_ENDPOINT).strip()
+    if not tpl:
+        return ""
     if "{id}" in tpl:
         return tpl.format(id=sid)
     if tpl.lower().endswith(".json"):
@@ -229,10 +235,11 @@ def pick(manifest: dict, edition_key: str, source: str):
 
 
 def resolve_remote(sid: str, skill_dir: Path, edition_key: str):
-    """按优先级解析远端版本：显式端点 → GitHub（公开仓库）→ 站点清单；都不通则 None"""
+    """按优先级解析远端版本：显式端点 → GitHub（公开仓库）→ 站点清单（需显式端点）；都不通则 None"""
     # ① 显式端点覆盖（私有部署/自建站换源）
     if os.environ.get("SKILL_UPDATE_ENDPOINT"):
-        m = fetch(endpoint_for(sid))
+        url = endpoint_for(sid)
+        m = fetch(url) if url else None
         return pick(m, edition_key, "endpoint") if m else None
 
     # ② GitHub 渠道且本地存有可匿名访问的仓库来源
@@ -243,8 +250,11 @@ def resolve_remote(sid: str, skill_dir: Path, edition_key: str):
             if got:
                 return {"source": "github", "remote": got[0], "notes_url": got[1]}
 
-    # ③ 站点清单（渠道包的唯一来源，也是私有仓库的兜底）
-    m = fetch(endpoint_for(sid))
+    # ③ 站点清单（仅当显式配置了 SKILL_UPDATE_ENDPOINT；中性默认不联网）
+    url = endpoint_for(sid)
+    if not url:
+        return None
+    m = fetch(url)
     return pick(m, edition_key, "site") if m else None
 
 
