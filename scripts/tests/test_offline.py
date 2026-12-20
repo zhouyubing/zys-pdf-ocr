@@ -246,7 +246,84 @@ class TestProcessorContract(unittest.TestCase):
         self.assertIn("failed_segments", res)
 
 
+class TestHostNeutralPaths(unittest.TestCase):
+    """宿主无关数据目录（1.4.1）：默认 ~/.zys-skills/zys-pdf-ocr，不写入 ~/.workbuddy；旧路径只读兼容 + migrate"""
+
+    def setUp(self):
+        self.env = _EnvGuard()
+        self.env.clear(_ISOLATED_KEYS)
+        self.tmp = tempfile.TemporaryDirectory()
+        self.home = Path(self.tmp.name)
+        import profile
+        self.profile = profile
+        self._orig_home = profile._home
+        profile._home = lambda: self.home
+        profile.reset_cache()
+
+    def tearDown(self):
+        self.profile._home = self._orig_home
+        self.profile.reset_cache()
+        self.tmp.cleanup()
+        self.env.restore()
+
+    def test_default_l1_dir_is_host_neutral(self):
+        p = self.profile
+        self.assertEqual(p._l1_dir(), self.home / ".zys-skills" / "zys-pdf-ocr")
+        self.assertEqual(p._l1_file(), self.home / ".zys-skills" / "zys-pdf-ocr" / "config.yaml")
+        self.assertNotIn(".workbuddy", str(p._l1_file()))
+
+    def test_env_override_still_wins(self):
+        custom = self.home / "custom-cfg"
+        os.environ["ZYS_PDF_OCR_L1_DIR"] = str(custom)
+        self.assertEqual(self.profile._l1_dir(), custom)
+
+    def _write_legacy(self):
+        legacy = self.home / ".workbuddy" / "skill-data" / "zys-pdf-ocr" / "config.yaml"
+        legacy.parent.mkdir(parents=True, exist_ok=True)
+        legacy.write_text(
+            "engine:\n  default: oxr\nproviders:\n  siliconflow:\n    api_key: legacy-key\n",
+            encoding="utf-8")
+        return legacy
+
+    def test_legacy_file_is_read_with_warning(self):
+        legacy = self._write_legacy()
+        cfg = self.profile.Config()
+        self.assertEqual(cfg.file_path, legacy)
+        self.assertEqual(cfg.get("providers.siliconflow.api_key"), "legacy-key")
+        self.assertTrue(any("旧版" in w for w in cfg.warnings))
+
+    def test_set_migrates_content_to_new_path(self):
+        legacy = self._write_legacy()
+        rc = self.profile.main(["set", "long_image.seg_height", "1800"])
+        self.assertEqual(rc, 0)
+        import yaml
+        new_file = self.home / ".zys-skills" / "zys-pdf-ocr" / "config.yaml"
+        self.assertTrue(new_file.is_file())
+        data = yaml.safe_load(new_file.read_text(encoding="utf-8"))
+        self.assertEqual(data["long_image"]["seg_height"], 1800)
+        self.assertEqual(data["providers"]["siliconflow"]["api_key"], "legacy-key")
+        self.assertEqual(data["engine"]["default"], "oxr")
+        self.assertTrue(legacy.is_file())  # 原文件保留
+
+    def test_migrate_command(self):
+        legacy = self._write_legacy()
+        self.assertEqual(self.profile.main(["migrate"]), 0)
+        new_file = self.home / ".zys-skills" / "zys-pdf-ocr" / "config.yaml"
+        self.assertEqual(new_file.read_text(encoding="utf-8"),
+                         legacy.read_text(encoding="utf-8"))
+        # 目标已存在 → 不覆盖，返回 2
+        self.assertEqual(self.profile.main(["migrate"]), 2)
+
+    def test_legacy_absent_migrate_noop(self):
+        self.assertEqual(self.profile.main(["migrate"]), 0)
+
+
 class TestUpdateCheck(unittest.TestCase):
+    def test_neutral_cache_root(self):
+        import check_update
+        root = str(check_update.default_cache_root())
+        self.assertIn(".zys-skills", root)
+        self.assertNotIn("workbuddy", root)
     def test_neutral_endpoint_default(self):
         import check_update
         env = _EnvGuard()

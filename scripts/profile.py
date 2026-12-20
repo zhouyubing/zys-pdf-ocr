@@ -15,9 +15,16 @@
   profile.py show [--reveal]              # 全量配置 + 每项的生效来源（敏感项打码）
   profile.py get <点分键>                  # 如 providers.oxr.max_pages
   profile.py set <点分键> <值>             # 写入 L1（先备份）
-  profile.py path <skill|config|data|prompts>
+  profile.py path <skill|config|data|prompts|legacy>
   profile.py check [--strict]             # 依赖 + 配置 + 双源冲突自检
   profile.py init --from-env [--write]    # 由现有 .env 生成 L1；默认 dry-run 只打印
+  profile.py migrate                      # 旧版 ~/.workbuddy/skill-data 配置迁移到 ~/.zys-skills/zys-pdf-ocr/
+
+数据目录（宿主无关，WorkBuddy / 豆包工作 / 千问办公 / DSH 通用）：
+  ~/.zys-skills/zys-pdf-ocr/config.yaml
+  覆盖：环境变量 ZYS_PDF_OCR_L1_DIR 指向任意目录
+  兼容：新路径不存在但旧版 ~/.workbuddy/skill-data/zys-pdf-ocr/config.yaml 存在时，
+        自动只读兼容，并用 migrate 迁移。
 
 退出码：0 正常／1 配置不完整或非法／2 参数或环境错误／3 依赖缺失
 """
@@ -40,11 +47,41 @@ from config_defaults import (  # noqa: E402
 SKILL_DIR = Path(__file__).resolve().parent.parent
 # 固定 L1 目录名：不随安装目录名变化（宿主改名/带版本号安装时配置不丢）
 SLUG = "zys-pdf-ocr"
-# L1 数据目录：默认 ~/.workbuddy/skill-data/zys-pdf-ocr/（WorkBuddy 平台路径）；
-# 可用 ZYS_PDF_OCR_L1_DIR 覆盖（换机迁移、便携部署、非 WorkBuddy 宿主与自动化测试用）
-L1_DIR = Path(os.environ.get("ZYS_PDF_OCR_L1_DIR")
-              or (Path(os.path.expanduser("~")) / ".workbuddy" / "skill-data" / SLUG))
-L1_FILE = L1_DIR / "config.yaml"
+# 宿主无关数据根（默认 ~/.zys-skills/<slug>/config.yaml）：
+# 不绑定 WorkBuddy；豆包工作 / 千问办公 / DSH 等宿主均落到同一用户目录，换机/换宿主配置不丢
+DEFAULT_DATA_ROOT_NAME = ".zys-skills"
+# 旧版 WorkBuddy 路径（仅兼容读取；写入一律去新路径）
+LEGACY_DATA_REL = (".workbuddy", "skill-data", SLUG)
+
+
+def _home() -> Path:
+    return Path(os.path.expanduser("~"))
+
+
+def _l1_dir() -> Path:
+    """L1 数据目录：环境变量 ZYS_PDF_OCR_L1_DIR > ~/.zys-skills/zys-pdf-ocr"""
+    env = (os.environ.get("ZYS_PDF_OCR_L1_DIR") or "").strip()
+    if env:
+        return Path(env).expanduser()
+    return _home() / DEFAULT_DATA_ROOT_NAME / SLUG
+
+
+def _l1_file() -> Path:
+    return _l1_dir() / "config.yaml"
+
+
+def _legacy_dir() -> Path:
+    return _home().joinpath(*LEGACY_DATA_REL)
+
+
+def _legacy_file() -> Path:
+    return _legacy_dir() / "config.yaml"
+
+
+# 兼容旧引用（导入时快照）；模块内部一律走 _l1_dir()/_l1_file() 动态解析
+L1_DIR = _l1_dir()
+L1_FILE = _l1_file()
+LEGACY_FILE = _legacy_file()
 ENV_FILE = SKILL_DIR / ".env"
 DEFAULT_PROMPT_DIR = SKILL_DIR / "templates" / "prompts"
 
@@ -209,6 +246,7 @@ class Config:
 
     def __init__(self, use_env=True, load_dotenv=True):
         self.warnings = []
+        self.file_path = None
         if load_dotenv and use_env:
             load_dotenv_file()
         self.file_layer, self.file_error = self._load_file()
@@ -221,12 +259,21 @@ class Config:
     def _load_file(self):
         if yaml is None:
             return {}, "缺少 pyyaml，无法读取 L1 配置"
-        if not L1_FILE.is_file():
+        path = _l1_file()
+        legacy = False
+        if not path.is_file() and _legacy_file().is_file():
+            path, legacy = _legacy_file(), True
+        if not path.is_file():
             return {}, None
         try:
-            data = yaml.safe_load(L1_FILE.read_text(encoding="utf-8")) or {}
+            data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
             if not isinstance(data, dict):
-                return {}, f"L1 配置根节点必须是映射：{L1_FILE}"
+                return {}, f"L1 配置根节点必须是映射：{path}"
+            self.file_path = path
+            if legacy:
+                self.warnings.append(
+                    f"检测到旧版 WorkBuddy 路径配置（已兼容读取）：{path}；"
+                    f"建议执行 python scripts/profile.py migrate 迁移到 {_l1_file()}")
             return data, None
         except Exception as e:  # 文件损坏 → 降级 L0，不阻断开工
             self.warnings.append(
@@ -367,6 +414,7 @@ def _cmd_show(args):
             shown = json_like(val)
         rows.append((key, shown, cfg.sources.get(key, "default")))
     w = max(len(r[0]) for r in rows)
+    print(f"配置文件：{cfg.file_path or '（无，使用默认值）'}")
     print(f"{'配置项'.ljust(w)}  来源     值")
     print("-" * (w + 44))
     for k, v, s in rows:
@@ -421,24 +469,29 @@ def _cmd_set(args):
         return 2
 
     data = {}
-    if L1_FILE.is_file():
-        data = yaml.safe_load(L1_FILE.read_text(encoding="utf-8")) or {}
-        bak = L1_FILE.with_suffix(".yaml.bak")
-        shutil.copy2(L1_FILE, bak)
+    target = _l1_file()
+    if target.is_file():
+        data = yaml.safe_load(target.read_text(encoding="utf-8")) or {}
+        bak = target.with_suffix(".yaml.bak")
+        shutil.copy2(target, bak)
         print(f"[backup] {bak}")
+    elif _legacy_file().is_file():
+        data = yaml.safe_load(_legacy_file().read_text(encoding="utf-8")) or {}
+        print(f"[legacy] 读取旧版配置 {_legacy_file()} → 写入新位置 {target}")
     _deep_set(data, key, value)
-    L1_DIR.mkdir(parents=True, exist_ok=True)
-    L1_FILE.write_text(
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(
         yaml.safe_dump(data, allow_unicode=True, sort_keys=False), encoding="utf-8")
-    print(f"[ok] {key} = {json_like(value)} → {L1_FILE}")
+    print(f"[ok] {key} = {json_like(value)} → {target}")
     return 0
 
 
 def _cmd_path(args):
     mapping = {
         "skill": SKILL_DIR,
-        "config": L1_FILE,
-        "data": L1_DIR,
+        "config": _l1_file(),
+        "data": _l1_dir(),
+        "legacy": _legacy_file(),
         "prompts": Config().prompt_dir(),
     }
     if args.name not in mapping:
@@ -481,6 +534,7 @@ def _cmd_check(args):
         print("  ✅ 必需依赖齐备")
 
     print("== 配置 ==")
+    print(f"  L1 配置文件：{cfg.file_path or '（无，使用默认值）'}")
     errs = cfg.errors()
     if errs:
         code = 1
@@ -580,17 +634,36 @@ def _cmd_init(args):
 
     if not args.write:
         print("[dry-run] 未写入。确认无误后加 --write 落盘到：")
-        print(f"          {L1_FILE}")
+        print(f"          {_l1_file()}")
         return 0
-    L1_DIR.mkdir(parents=True, exist_ok=True)
-    if L1_FILE.is_file():
-        bak = L1_FILE.with_suffix(".yaml.bak")
-        shutil.copy2(L1_FILE, bak)
+    target = _l1_file()
+    target.parent.mkdir(parents=True, exist_ok=True)
+    if target.is_file():
+        bak = target.with_suffix(".yaml.bak")
+        shutil.copy2(target, bak)
         print(f"[backup] {bak}")
-    L1_FILE.write_text(
+    target.write_text(
         yaml.safe_dump(data, allow_unicode=True, sort_keys=False), encoding="utf-8")
-    print(f"[ok] 已写入 {L1_FILE}")
+    print(f"[ok] 已写入 {target}")
     print("提示：.env 未被改动（env 优先级更高，若要验证 L1 生效请先移走 .env）")
+    return 0
+
+
+def _cmd_migrate(args):
+    """旧版 WorkBuddy 路径配置 → 宿主无关目录（保留原文件，不覆盖已存在目标）"""
+    src, dst = _legacy_file(), _l1_file()
+    if not src.is_file():
+        print(f"[ok] 未发现旧版配置：{src}（无需迁移）")
+        return 0
+    if dst.is_file():
+        print(f"[ERROR] 目标已存在：{dst}；为避免覆盖已中止"
+              f"（可手动比对/合并，或用 profile.py set 逐项写入）", file=sys.stderr)
+        return 2
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    dst.write_text(src.read_text(encoding="utf-8"), encoding="utf-8")
+    print(f"[ok] 已迁移（原文件保留）：{src}")
+    print(f"      → {dst}")
+    print("提示：确认新位置可用后，旧文件可自行移走（本命令不删除任何文件）")
     return 0
 
 
@@ -624,6 +697,9 @@ def main(argv=None):
     p.add_argument("--from-env", action="store_true", help="从技能根目录 .env 迁移（当前唯一来源）")
     p.add_argument("--write", action="store_true", help="实际写入（默认只打印）")
     p.set_defaults(func=_cmd_init)
+
+    p = sub.add_parser("migrate", help="旧版 ~/.workbuddy/skill-data 配置迁移到 ~/.zys-skills/zys-pdf-ocr")
+    p.set_defaults(func=_cmd_migrate)
 
     args = ap.parse_args(argv)
     try:

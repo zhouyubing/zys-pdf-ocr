@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "_comment": "运行时数据声明。API 密钥与调优参数优先放用户级 L1 配置（~/.workbuddy/skill-data/zys-pdf-ocr/config.yaml）；技能根目录 .env 仅为兼容层。二者均属使用者私有数据，禁止进入任何渠道包或 GitHub 工作副本。",
+  "_comment": "运行时数据声明。API 密钥与调优参数优先放用户级 L1 配置（~/.zys-skills/zys-pdf-ocr/config.yaml（宿主无关））；技能根目录 .env 仅为兼容层。二者均属使用者私有数据，禁止进入任何渠道包或 GitHub 工作副本。",
   "runtime": [
     ".env",
     ".env.*",

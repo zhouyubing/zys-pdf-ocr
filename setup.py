@@ -12,7 +12,7 @@ with open("requirements.txt", "r", encoding="utf-8") as fh:
 
 setup(
     name="zys-pdf-ocr",
-    version="1.4.0",
+    version="1.4.1",
     author="周永三",
     author_email="",
     description="PDF OCR助手 - 四引擎OCR（OXR 默认 / 硅基流动 / 讯飞星辰 / RapidOCR 本地）",

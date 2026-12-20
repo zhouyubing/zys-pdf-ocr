@@ -8,7 +8,7 @@ display_name: PDF OCR助手
 displayName: PDF OCR助手
 display_name_en: PDF OCR Tool
 summary: 多引擎OCR技能：从影印版PDF与图片中提取文字，默认 OXR 文档解析（免鉴权、无需密钥），可选硅基流动 PaddleOCR-VL-1.5、讯飞星辰 MaaS PaddleOCR-VL-1.6 与 RapidOCR 本地引擎。
-version: 1.4.0
+version: 1.4.1
 author: 周永三
 author_email: izhouyongsan@agent.qq.com
 author_url: https://zhouyongsan.cn
@@ -79,7 +79,7 @@ pip install rapidocr_onnxruntime
 - 手动检查：`python scripts/check_update.py`；加 `--json` 输出结构化结果（含 `source`）
 - 按安装来源分别提示：平台安装 → 引导「去市场更新」；GitHub 安装 → 提示「说『更新这个技能』」；本机自建 → 不提示
 - 版本源（按序）：GitHub Releases/tags（公开仓库）→ 构建/环境变量 `SKILL_UPDATE_ENDPOINT` 显式指定的清单端点（可选；未配置时不检查站点清单）
-- 缓存目录：默认 `~/.workbuddy/.update-cache/`，可用 `SKILL_UPDATE_CACHE_DIR` 覆盖
+- 缓存目录：默认 `~/.zys-skills/.update-cache/`（宿主无关），可用 `SKILL_UPDATE_CACHE_DIR` 覆盖
 - **只做发现与提示**：实际替换走 `zys-skill-installer` 的 `check` / `update`
 
 ## 配置：用户级 config.yaml（推荐）
@@ -89,11 +89,13 @@ pip install rapidocr_onnxruntime
 需要把配置与技能目录分离时（换机不丢、密钥不进包、按账号调参），写入 **L1 配置**：
 
 ```
-~/.workbuddy/skill-data/zys-pdf-ocr/config.yaml
+~/.zys-skills/zys-pdf-ocr/config.yaml
 ```
 
-> L1 目录名固定为 `zys-pdf-ocr`（不随安装目录名变化）。该默认路径属 WorkBuddy 平台路径（非 WorkBuddy 宿主也会写到这里）；
-> 可用 `ZYS_PDF_OCR_L1_DIR` 指到别处（便携部署 / 换机迁移 / 其他宿主 / 自动化测试）。
+> 数据目录**宿主无关**（位于 `~/.zys-skills/<技能名>/`，WorkBuddy / 豆包工作 / 千问办公 / DSH 等宿主均落到同一位置，不再写入 `~/.workbuddy/`）。
+> 目录名固定为 `zys-pdf-ocr`（不随安装目录名变化）；可用 `ZYS_PDF_OCR_L1_DIR` 指到别处（便携部署 / 换机迁移 / 自动化测试）。
+> **旧版兼容**：若新路径尚无配置而旧版 `~/.workbuddy/skill-data/zys-pdf-ocr/config.yaml` 存在，会只读兼容并告警；
+> 执行 `python scripts/profile.py migrate` 可把旧配置复制到新路径（保留原文件，不覆盖已存在目标）。
 
 统一用 `scripts/profile.py` 读写，**不要手改后不校验**：
 
@@ -103,6 +105,7 @@ python scripts/profile.py show             # 全量配置 + 每项生效来源�
 python scripts/profile.py get providers.oxr.max_pages
 python scripts/profile.py set long_image.seg_height 1800
 python scripts/profile.py path config      # 输出 L1 配置文件路径
+python scripts/profile.py migrate          # 旧版 ~/.workbuddy/skill-data 配置 → ~/.zys-skills/zys-pdf-ocr（保留原文件）
 ```
 
 > `show --reveal` / `get --reveal` 会明文打印密钥——请勿在共享屏幕或会被记录到公共日志的环境中使用。
@@ -387,6 +390,8 @@ python scripts/pdf_ocr_processor.py your_document.pdf rapid
 
 ## 变更记录
 
+- **1.4.1**（2026-12-20）：数据目录改为**宿主无关**——L1 默认 `~/.zys-skills/zys-pdf-ocr/config.yaml`（原 `~/.workbuddy/skill-data/zys-pdf-ocr/`），
+  更新缓存默认 `~/.zys-skills/.update-cache/`；新增旧版路径只读兼容与 `profile.py migrate` 迁移命令（不自动删除旧文件）
 - **1.4.0**（2026-12-20）：默认引擎改为 **OXR**（免鉴权、无需配置即可开工），四引擎顺序统一为 OXR → 硅基流动 → 讯飞星辰 → RapidOCR；
   新增云端外发隐私提示；运行时不再自动 `pip install`；非法配置启动即阻断；返回结构新增 `ok` / `errors`；
   安装说明补 `pyyaml` 并指向 `requirements.txt`；密钥配置引导改走 L1 并移除「发给助手」文案；

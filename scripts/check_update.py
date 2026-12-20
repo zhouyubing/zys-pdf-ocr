@@ -6,7 +6,8 @@
 
 设计约束（务必保持）：
   1. 只发起一次 GET，超时 5 秒（可用 SKILL_UPDATE_TIMEOUT 覆盖）；任何失败都静默退出 0，不打断任务；
-  2. 结果缓存 24 小时（默认 `~/.workbuddy/.update-cache/<id>.json`，可用 SKILL_UPDATE_CACHE_DIR 覆盖），缓存命中不发请求；
+  2. 结果缓存 24 小时（默认 `~/.zys-skills/.update-cache/<id>.json`，宿主无关；
+     可用 SKILL_UPDATE_CACHE_DIR 覆盖），缓存命中不发请求；
   3. 只读：除缓存外不写任何文件，**绝不修改技能目录**；
   4. 渠道判定优先级：**包内 `channel` 字段（渠道版自声明）** → 平台标记文件（`_skillhub_meta.json` 等）
      → `.skill-origin.json` 的 repo → 都没有则视为本机自建，不提示；
@@ -103,9 +104,14 @@ def vkey(v):
     return tuple(nums + [0] * (3 - len(nums)))
 
 
+def default_cache_root() -> Path:
+    """宿主无关缓存根（不绑定 WorkBuddy；豆包 / 千问 / DSH 共用）"""
+    return Path.home() / ".zys-skills" / ".update-cache"
+
+
 def cache_path(sid: str) -> Path:
     base = (os.environ.get("SKILL_UPDATE_CACHE_DIR") or "").strip()
-    root = Path(base).expanduser() if base else (Path.home() / ".workbuddy" / ".update-cache")
+    root = Path(base).expanduser() if base else default_cache_root()
     return root / f"{sid}.json"
 
 

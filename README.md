@@ -2,7 +2,7 @@
 
 > **版本说明（开源版）**：本仓库为**开源版**，采用 MIT 许可，可自由使用、修改与再分发。WorkBuddy 技能市场可能提供能力范围与支持方式不同的**付费版**；两者不承诺同步发布，本仓库内容不构成对付费版功能的承诺。
 >
-> 当前版本 **v1.4.0**：四引擎（OXR 默认 / 硅基流动 / 讯飞星辰 MaaS / RapidOCR 本地）＋ 长图自动切分 ＋ 用户级配置（`config.yaml`）＋ OXR 自动分块与逐页锚点 ＋ 离线单测与示例样本。
+> 当前版本 **v1.4.1**：四引擎（OXR 默认 / 硅基流动 / 讯飞星辰 MaaS / RapidOCR 本地）＋ 长图自动切分 ＋ 用户级配置（`config.yaml`）＋ OXR 自动分块与逐页锚点 ＋ 离线单测与示例样本。
 
 一个支持多种 OCR 引擎的 PDF / 图片文字提取技能，可从影印版 PDF 与 JPG、PNG 等图片中提取中英文文字（默认 **OXR**：免费、免鉴权、无需密钥与额外依赖，仅需联网即可开工）。
 
@@ -59,10 +59,12 @@ pip install rapidocr_onnxruntime
 需要把配置与技能目录分离时（换机不丢、密钥不进包、按账号调参），写入：
 
 ```
-~/.workbuddy/skill-data/zys-pdf-ocr/config.yaml
+~/.zys-skills/zys-pdf-ocr/config.yaml
 ```
 
-> 目录名固定为 `zys-pdf-ocr`（不随安装目录名变化）；该默认路径属 WorkBuddy 平台路径，非 WorkBuddy 宿主可用 `ZYS_PDF_OCR_L1_DIR` 覆盖。
+> 数据目录**宿主无关**（位于 `~/.zys-skills/zys-pdf-ocr/`，WorkBuddy / 豆包工作 / 千问办公 / DSH 等宿主通用），不再写入 `~/.workbuddy/`。
+> 目录名固定为 `zys-pdf-ocr`；可用 `ZYS_PDF_OCR_L1_DIR` 覆盖。旧版 `~/.workbuddy/skill-data/zys-pdf-ocr/config.yaml`
+> 在新路径无配置时只读兼容并告警，可执行 `python scripts/profile.py migrate` 迁移（保留原文件）。
 
 统一用 `scripts/profile.py` 读写：
 
@@ -71,6 +73,7 @@ python scripts/profile.py check            # 开工第一步：依赖 + 配置 +
 python scripts/profile.py show             # 全量配置 + 每项生效来源（default/file/env）
 python scripts/profile.py set long_image.seg_height 1800
 python scripts/profile.py init --from-env  # 由现有 .env 生成（默认 dry-run，不改文件）
+python scripts/profile.py migrate         # 旧版 ~/.workbuddy/skill-data 配置 → ~/.zys-skills/zys-pdf-ocr
 ```
 
 > `show --reveal` / `get --reveal` 会明文打印密钥，请勿在共享屏幕或公共日志环境使用。
@@ -403,6 +406,8 @@ python scripts/profile.py set output.extract_pairs true
 
 ## 版本记录
 
+- **v1.4.1**：配置与更新缓存目录改为**宿主无关**——L1 默认 `~/.zys-skills/zys-pdf-ocr/config.yaml`，
+  更新缓存默认 `~/.zys-skills/.update-cache/`；新增旧版 `~/.workbuddy/skill-data/...` 只读兼容与 `profile.py migrate`
 - **v1.4.0**：默认引擎改为 OXR（免鉴权、无需配置）；四引擎顺序统一为 OXR → 硅基流动 → 讯飞星辰 → RapidOCR；
   引擎对比费用文案更新；新增云端外发隐私提示；运行时不再自动 `pip install`；非法配置启动即阻断；
   返回结构新增 `ok` / `errors`；安装说明补 `pyyaml`；密钥配置引导改走 L1 并移除「发给助手」；

@@ -5,6 +5,23 @@
 
 ---
 
+## v1.4.1 · 2026-12-20
+
+**性质**：patch——修复数据目录绑定 WorkBuddy 宿主的问题（豆包工作宿主实测反馈）。
+
+### 变更
+
+- **宿主无关数据目录**：L1 默认由 `~/.workbuddy/skill-data/zys-pdf-ocr/config.yaml` 改为 `~/.zys-skills/zys-pdf-ocr/config.yaml`
+  （`profile.py` 改为运行时动态解析，环境变量 `ZYS_PDF_OCR_L1_DIR` 仍优先）；更新缓存默认由
+  `~/.workbuddy/.update-cache/` 改为 `~/.zys-skills/.update-cache/`（仍可用 `SKILL_UPDATE_CACHE_DIR` 覆盖）。
+- **旧版兼容与迁移**：新路径无配置而旧版 `~/.workbuddy/skill-data/zys-pdf-ocr/config.yaml` 存在时只读兼容并告警；
+  `profile.py set` 会读取旧配置并写入新位置；新增 `profile.py migrate`（复制旧配置到新位置，保留原文件，不覆盖已存在目标）；
+  `profile.py check` / `show` 显示当前生效的 L1 文件路径；`profile.py path legacy` 可查旧路径。
+- **同步**：`zys-skill-studio/templates/check_update.py` 模板同步为 `~/.zys-skills/.update-cache/`；
+  SKILL.md / README.md / assets/env.example / edition.json 路径说明与版本号（1.4.1）同步。
+
+---
+
 ## v1.4.0 · 2026-12-20
 
 **性质**：minor——默认引擎切换为 OXR、安全与配置护栏收口、文档与代码口径统一。
