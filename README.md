@@ -2,7 +2,7 @@
 
 > **版本说明（开源版）**：本仓库为**开源版**，采用 MIT 许可，可自由使用、修改与再分发。WorkBuddy 技能市场可能提供能力范围与支持方式不同的**付费版**；两者不承诺同步发布，本仓库内容不构成对付费版功能的承诺。
 >
-> 当前版本 **v1.4.1**：四引擎（OXR 默认 / 硅基流动 / 讯飞星辰 MaaS / RapidOCR 本地）＋ 长图自动切分 ＋ 用户级配置（`config.yaml`）＋ OXR 自动分块与逐页锚点 ＋ 离线单测与示例样本。
+> 当前版本 **v1.4.2**：四引擎（OXR 默认 / 硅基流动 / 讯飞星辰 MaaS / RapidOCR 本地）＋ 长图自动切分 ＋ 用户级配置（`config.yaml`）＋ OXR 自动分块与逐页锚点 ＋ 离线单测与示例样本。
 
 一个支持多种 OCR 引擎的 PDF / 图片文字提取技能，可从影印版 PDF 与 JPG、PNG 等图片中提取中英文文字（默认 **OXR**：免费、免鉴权、无需密钥与额外依赖，仅需联网即可开工）。
 
@@ -35,8 +35,9 @@
 ### 依赖要求
 
 ```bash
-pip install -r requirements.txt
-# 等价于：pip install pymupdf pillow requests python-dotenv pyyaml
+pip install pymupdf pillow requests python-dotenv pyyaml
+# 仅从仓库克隆开发时：pip install -r requirements.txt
+# （开放平台 / SkillHub / ima 平台包不携带根依赖清单文件，请用上面的显式安装命令）
 ```
 
 > `pyyaml` 用于读写用户级 `config.yaml`；技能**不会**在运行时自动执行 `pip install`，依赖缺失时会给出安装提示。
@@ -356,7 +357,7 @@ python scripts/profile.py set output.extract_pairs true
 5. **RapidOCR（本地）**：免费，需本地部署（`pip install rapidocr_onnxruntime`）；完全离线；首次使用自动下载模型；速度取决于 CPU。
 6. 复杂扫描件与图片的识别准确率会有差异；建议使用高清晰度原件。
 7. 多页 PDF 逐页串行请求，页数越多耗时越长；长图耗时与费用随段数增长。
-8. 技能不在运行时自动安装依赖；缺少依赖时按提示执行 `pip install -r requirements.txt`。
+8. 技能不在运行时自动安装依赖；缺少依赖时按提示执行 `pip install pymupdf pillow requests python-dotenv pyyaml`。
 
 ## 触发使用不同引擎的提示词
 
@@ -399,13 +400,14 @@ python scripts/profile.py set output.extract_pairs true
 4. **OXR 429 / 1133 / 1137 / 文件超限**：429 为排队限流，已内置 8s/16s 退避，建议 `OCR_SEG_CONCURRENCY=1`；1133 为参数错误；1137 为文档解析失败，换引擎重试；超限自动分块/降级或自部署
 5. **云端请求超时**：增大对应 `*_TIMEOUT` 或稍后重试；先确认可访问 `free-oxr.somark.cn` / `api.siliconflow.cn` / `maas-api.cn-huabei-1.xf-yun.com`；超大 PDF 可拆分处理
 6. **RapidOCR 初始化失败**：`pip install rapidocr_onnxruntime`（默认回退到 OXR）
-7. **缺依赖（pymupdf / pillow / pyyaml 等）**：按报错提示执行 `pip install -r requirements.txt`（不再自动安装）
+7. **缺依赖（pymupdf / pillow / pyyaml 等）**：按报错提示执行 `pip install pymupdf pillow requests python-dotenv pyyaml`（不再自动安装）
 8. **识别结果为空**：确认是扫描版；换另一个引擎比读；确认原件清晰度
 9. **改了 `config.yaml` 却没生效**：环境变量（含 `.env`）优先级更高——`profile.py check` 看双源冲突，或移走 `.env`
 10. **启动即报「配置非法」**：取值超出允许范围（如 `overlap=0.6`），按提示改值；`profile.py check` 一次列全
 
 ## 版本记录
 
+- **v1.4.2**：修复平台审核 / 上传阻断——SKILL.md 与报错改为显式安装命令（不引用根依赖清单）；平台包排除 `assets/examples/*`；新增依赖清单一致性检查；仓库根依赖清单仅供开发 / `setup.py`
 - **v1.4.1**：配置与更新缓存目录改为**宿主无关**——L1 默认 `~/.zys-skills/zys-pdf-ocr/config.yaml`，
   更新缓存默认 `~/.zys-skills/.update-cache/`；新增旧版 `~/.workbuddy/skill-data/...` 只读兼容与 `profile.py migrate`
 - **v1.4.0**：默认引擎改为 OXR（免鉴权、无需配置）；四引擎顺序统一为 OXR → 硅基流动 → 讯飞星辰 → RapidOCR；

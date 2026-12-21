@@ -10,7 +10,7 @@ PDF OCR处理脚本
 
 配置：一律经 scripts/profile.py 读取（优先级：入参 > 环境变量/.env > L1 config.yaml > L0 默认值）。
 本文件内不得出现 os.getenv —— 新增配置项请改 config_defaults.py。
-依赖：不自动安装；缺失时抛出带安装命令的提示，请先执行 pip install -r requirements.txt。
+依赖：不自动安装；缺失时抛出带安装命令的提示，请先执行 pip install pymupdf pillow requests python-dotenv pyyaml。
 隐私：OXR / 硅基流动 / 讯飞星辰为云端引擎，文档/图像会上传第三方大模型；
       敏感资料请先脱敏或改用 RapidOCR 本地引擎。
 """
@@ -41,7 +41,7 @@ def _require(module_name, pip_name=None):
         pkg = pip_name or module_name
         raise SystemExit(
             f"缺少必需依赖 {pkg}。请先安装依赖后重试：\n"
-            f"  pip install -r requirements.txt\n"
+            f"  pip install pymupdf pillow requests python-dotenv pyyaml\n"
             f"  （或单独安装：pip install {pkg}）")
 
 
@@ -679,8 +679,7 @@ class PDFOCRProcessor:
             import io
         except ImportError as e:
             raise Exception(
-                f"缺少 PDF 处理依赖（{e.name}）。请先安装依赖：pip install -r requirements.txt"
-                f"（或 pip install pymupdf pillow）")
+                f"缺少 PDF 处理依赖（{e.name}）。请先安装依赖：pip install pymupdf pillow")
 
         try:
             doc = fitz.open(pdf_path)
@@ -768,8 +767,7 @@ class PDFOCRProcessor:
             import fitz
         except ImportError:
             raise Exception(
-                "缺少 PDF 处理依赖 pymupdf。请先安装依赖：pip install -r requirements.txt"
-                "（或 pip install pymupdf）")
+                "缺少 PDF 处理依赖 pymupdf。请先安装依赖：pip install pymupdf")
 
         doc = fitz.open(pdf_path)
         total = doc.page_count
@@ -1008,8 +1006,7 @@ class PDFOCRProcessor:
             try:
                 from PIL import Image
             except ImportError:
-                raise Exception("缺少图片处理依赖 pillow。请先安装依赖："
-                                "pip install -r requirements.txt（或 pip install pillow）")
+                raise Exception(                                "缺少图片处理依赖 pillow。请先安装依赖：pip install pillow")
             
             img = Image.open(image_path)
             img.load()  # 立即完成解码：PIL 惰性解码在多线程切分时存在竞争风险

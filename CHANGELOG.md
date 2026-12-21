@@ -5,6 +5,24 @@
 
 ---
 
+## v1.4.2 · 2026-12-21
+
+**性质**：patch——修复平台审核 / 上传阻断（开放平台因 SKILL.md 引用根 `requirements.txt` 驳回；SkillHub 拒收二进制 `demo.png`；ima 整包上传失败疑与根 `requirements.txt` 有关）。
+
+### 变更
+
+- **显式依赖命令（A1 方案）**：`SKILL.md` 安装段与排障、`README.md`、`scripts/profile.py check` 修复提示、`scripts/pdf_ocr_processor.py` 全部报错
+  改为 `pip install pymupdf pillow requests python-dotenv pyyaml`（缺哪个单装哪个），**平台可见文件不再引用 `requirements.txt`**；
+  仓库根 `requirements.txt` 保留给开发、`setup.py` 与工具链使用（不进平台包）。
+- **平台包排除示例目录**：`edition.json` 为 `wbstore` / `skillhub` 增加 `exclude: ["assets/examples/*"]`（二进制 `demo.png` 被 SkillHub 拒收，`expected.txt` 随之孤立）；
+  `scripts/tests/*` 暂保留在平台包（无二进制限制、SkillHub 1.4.1 已实收；`test_offline.py` 自建临时图不依赖示例）。
+- **依赖清单一致性检查**：`scripts/tests/test_offline.py` 新增用例——校验根 `requirements.txt` 的每个依赖都出现在 `SKILL.md` 显式 `pip install` 命令中，
+  且 `SKILL.md` / 平台可见脚本不引用 `requirements.txt`；平台包无根清单时自动跳过（不阻断平台内自测）。
+- **ima 包**：不再携带根 `requirements.txt`（按 A1 平台包统一不带）。
+- 版本号 1.4.2（SkillHub 线上已发布 1.4.1，按平台单调校验须升版）。
+
+---
+
 ## v1.4.1 · 2026-12-20
 
 **性质**：patch——修复数据目录绑定 WorkBuddy 宿主的问题（豆包工作宿主实测反馈）。

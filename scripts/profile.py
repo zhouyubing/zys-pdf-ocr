@@ -528,7 +528,7 @@ def _cmd_check(args):
     if miss:
         print(f"  ❌ 缺失：{', '.join(miss)}")
         print(f"  修复（装到当前解释器）：\"{sys.executable}\" -m pip install "
-              f"-r \"{SKILL_DIR / 'requirements.txt'}\"")
+              f"{' '.join(miss)}")
         code = 3
     else:
         print("  ✅ 必需依赖齐备")

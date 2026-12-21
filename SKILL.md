@@ -8,7 +8,7 @@ display_name: PDF OCR助手
 displayName: PDF OCR助手
 display_name_en: PDF OCR Tool
 summary: 多引擎OCR技能：从影印版PDF与图片中提取文字，默认 OXR 文档解析（免鉴权、无需密钥），可选硅基流动 PaddleOCR-VL-1.5、讯飞星辰 MaaS PaddleOCR-VL-1.6 与 RapidOCR 本地引擎。
-version: 1.4.1
+version: 1.4.2
 author: 周永三
 author_email: izhouyongsan@agent.qq.com
 author_url: https://zhouyongsan.cn
@@ -57,12 +57,12 @@ PDF OCR技能用于从影印版PDF文件和图片文件中提取文字内容。�
 ### 依赖要求
 
 ```bash
-pip install -r requirements.txt
-# 等价于：pip install pymupdf pillow requests python-dotenv pyyaml
+pip install pymupdf pillow requests python-dotenv pyyaml
 ```
 
 > `pyyaml` 用于读写用户级 `config.yaml`；缺少时 `profile.py` 会降级为仅使用环境变量/默认值并告警。
 > 技能**不会**在运行时自动执行 `pip install`：依赖缺失时直接提示安装命令，由使用者自行安装。
+> 平台包不携带根依赖清单文件，请直接使用上面的显式安装命令；从仓库克隆开发时可用仓库根依赖清单批量安装。
 
 ### 可选依赖（RapidOCR 本地引擎）
 
@@ -383,18 +383,20 @@ python scripts/pdf_ocr_processor.py your_document.pdf rapid
    - 服务不稳定：Free API 由官方自费维护，注意变动；关键场景切换硅基流动/讯飞星辰，或自部署后改 `OXR_BASE_URL`
 6. **云端请求超时（read timeout）**：脚本默认 300 秒超时并自动重试最多 3 次；仍失败可增大对应 `*_TIMEOUT`；确认网络可访问 `free-oxr.somark.cn` / `api.siliconflow.cn` / `maas-api.cn-huabei-1.xf-yun.com` 对应域名
 7. **RapidOCR 初始化失败**：`ModuleNotFoundError: No module named 'rapidocr_onnxruntime'`——默认回退到 OXR；如确需本地识别：`pip install rapidocr_onnxruntime`
-8. **PDF 转图片失败 / 缺少依赖**：`pip install -r requirements.txt`（`pymupdf` / `pillow` / `pyyaml` 等缺失时都会给出安装提示，不再自动安装）
+8. **PDF 转图片失败 / 缺少依赖**：`pip install pymupdf pillow requests python-dotenv pyyaml`（`pymupdf` / `pillow` / `pyyaml` 等缺失时都会给出安装提示，不再自动安装）
 9. **识别结果为空**：确认是扫描版；换另一个引擎比读；确认原件清晰度
 10. **改了 `config.yaml` 却没有生效**：环境变量（含 `.env`）优先级更高——`python scripts/profile.py check` 看「双源冲突」，或移走 `.env`
 11. **启动即报「配置非法」**：`config.yaml` 或环境变量取值超出允许范围（如 `overlap=0.6`）——按错误文案改值；`python scripts/profile.py check` 一次列出全部问题
 
 ## 变更记录
 
+- **1.4.2**（2026-12-21）：修复平台审核 / 上传阻断——`SKILL.md`、代码报错与 `profile.py check` 改为显式 `pip install pymupdf pillow requests python-dotenv pyyaml`，不再引用根依赖清单文件（平台包不含该文件）；
+  平台包排除 `assets/examples/*`（二进制示例图被 SkillHub 拒收）；新增依赖清单一致性单测；仓库根依赖清单仍保留给开发 / `setup.py`
 - **1.4.1**（2026-12-20）：数据目录改为**宿主无关**——L1 默认 `~/.zys-skills/zys-pdf-ocr/config.yaml`（原 `~/.workbuddy/skill-data/zys-pdf-ocr/`），
   更新缓存默认 `~/.zys-skills/.update-cache/`；新增旧版路径只读兼容与 `profile.py migrate` 迁移命令（不自动删除旧文件）
 - **1.4.0**（2026-12-20）：默认引擎改为 **OXR**（免鉴权、无需配置即可开工），四引擎顺序统一为 OXR → 硅基流动 → 讯飞星辰 → RapidOCR；
   新增云端外发隐私提示；运行时不再自动 `pip install`；非法配置启动即阻断；返回结构新增 `ok` / `errors`；
-  安装说明补 `pyyaml` 并指向 `requirements.txt`；密钥配置引导改走 L1 并移除「发给助手」文案；
+  安装说明补 `pyyaml` 并给出依赖清单指引；密钥配置引导改走 L1 并移除「发给助手」文案；
   硅基流动邀请链接补利益披露；更新检查改中性默认端点；新增离线单测与示例样本；文档去重与版本口径修正
 - **1.3.2**（2026-12-04）：内置版本更新自检（`scripts/check_update.py`，只读/静默/缓存 24h）；文档按「L1 配置优先、`.env` 仅兼容」重排，`env.example` 定位为兼容模板
 - **1.3.1**（2026-12-03）：OXR 自动均衡分块、逐页锚点（`## 第 N 页`）、跨页合并按需补页、表格字段可选抽取；`profile.py check` 增解释器自检

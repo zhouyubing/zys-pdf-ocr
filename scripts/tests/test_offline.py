@@ -10,6 +10,7 @@
 """
 import importlib
 import os
+import re
 import sys
 import tempfile
 import unittest
@@ -316,6 +317,42 @@ class TestHostNeutralPaths(unittest.TestCase):
 
     def test_legacy_absent_migrate_noop(self):
         self.assertEqual(self.profile.main(["migrate"]), 0)
+
+
+class TestDependencyManifestConsistency(unittest.TestCase):
+    """依赖清单一致性（A1）：根 requirements.txt ↔ SKILL.md 显式安装命令；平台可见文件不引用根清单"""
+
+    def test_manifest_matches_skill_install_command(self):
+        manifest = ROOT / "requirements.txt"
+        if not manifest.is_file():
+            self.skipTest("根依赖清单不在平台包内（仅仓库/开发态校验，跳过）")
+        names = []
+        for line in manifest.read_text(encoding="utf-8").splitlines():
+            s = line.strip()
+            if not s or s.startswith("#"):
+                continue
+            name = re.split(r"[<>=!~;\[\s]", s, maxsplit=1)[0].strip().lower()
+            if name:
+                names.append(name)
+        self.assertTrue(names, "requirements.txt 中未解析到依赖")
+
+        skill = (ROOT / "SKILL.md").read_text(encoding="utf-8")
+        self.assertNotIn("requirements.txt", skill,
+                         "SKILL.md 不得再引用根 requirements.txt（平台包不含该文件）")
+        install_lines = [ln.strip() for ln in skill.splitlines()
+                         if ln.strip().lower().startswith("pip install ")]
+        joined = "\n".join(install_lines).lower()
+        for name in names:
+            self.assertIn(name, joined,
+                          f"SKILL.md 的显式 pip install 命令缺少依赖：{name}")
+
+    def test_platform_visible_files_do_not_reference_manifest(self):
+        for rel in ("SKILL.md", "scripts/__init__.py", "scripts/check_update.py",
+                    "scripts/config_defaults.py", "scripts/pdf_ocr_processor.py",
+                    "scripts/profile.py"):
+            text = (ROOT / rel).read_text(encoding="utf-8")
+            self.assertNotIn("requirements.txt", text,
+                             f"{rel} 不应引用根 requirements.txt（平台包不含该文件）")
 
 
 class TestUpdateCheck(unittest.TestCase):
